@@ -139,7 +139,8 @@ def morning(c: sqlite3.Connection, now: datetime) -> tuple[str, str]:
     today = now.date()
     loops = _open_loops(c)
     overdue = [_line(l) for l in loops if _overdue(l, now)]
-    due_today = [_line(l) for l in loops if _due_day(l) == today and not _overdue(l, now)]
+    due_today = [_line(l) for l in loops if _due_day(l) == today and not _overdue(l, now)
+                 and l["state"] not in ("done_claimed", "verifying")]   # listed under "підтверди"
     waiting = []
     for l in loops:
         days = _waiting_days(l, now)
