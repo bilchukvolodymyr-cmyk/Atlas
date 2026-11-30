@@ -176,7 +176,11 @@ def test_reminders_created_updated_and_completion_closes_loop(tmp_path):
     rem.items[rid]["done"] = True                              # ticked on the iPhone
     out = f.sync_loop_reminders(NOW)
     assert out["closed_loops"] == 1
-    assert Store(tmp_path / "atlas.db").loop(2)["state"] == "closed"
+    s2 = Store(tmp_path / "atlas.db")
+    assert s2.loop(2)["state"] == "verifying"            # asks first, never closes by itself
+    assert any(q["missing_field"] == "confirm_close" for q in s2.open_questions())
+    mark_done(s2, 2, "sheet", NOW)                        # tick in the sheet confirms
+    assert s2.loop(2)["state"] == "closed" and s2.open_questions() == []
 
 
 def test_no_reminder_for_a_time_already_past(tmp_path):

@@ -5,8 +5,9 @@
   * evening summary (Mon-Sat 19:00): what came in and was closed today, what is due tomorrow;
   * weekly review (Sunday 18:00): "what should I follow up on": overdue, waiting, stale loops,
     decisions of the week and up to 3 old ideas brought back (each idea at most once in 4 weeks);
-  * a reminder in Apple Reminders for every open loop that has a reminder time; completing it
-    on the iPhone marks the loop done (same rules as a tick in the sheet);
+  * a reminder in Apple Reminders for every open loop whose reminder time is still ahead;
+    completing it on the iPhone moves the loop to "перевіряю" and asks for confirmation (a
+    dismissed notification must not close a loop); a tick in the sheet or "так" closes it;
   * people summary rows for the sheet tab "Люди" (used by atlas.mirror).
 
 Everything here is computed by code from the database: no Claude call, no cost, no invention.
@@ -407,7 +408,7 @@ class FollowUp:
     # -- one reminder per open loop with a reminder time
     def sync_loop_reminders(self, now: datetime) -> dict[str, int]:
         from .core import Store
-        from .ticks import mark_done
+        from .ticks import claim_done
         out = {"created": 0, "updated": 0, "completed": 0, "closed_loops": 0}
         known = self.ledger.reminders()
         loop_keys = {k: v for k, v in known.items() if k.startswith("loop:") and v[2] == "open"}
@@ -423,7 +424,7 @@ class FollowUp:
                     elif st:
                         loop_id = int(key.split(":")[1])
                         try:
-                            if mark_done(store, loop_id, "reminders", now):
+                            if claim_done(store, loop_id, "reminders", now):
                                 out["closed_loops"] += 1
                         except Exception as exc:
                             log.warning("reminder done -> loop %s: %s", loop_id, exc)

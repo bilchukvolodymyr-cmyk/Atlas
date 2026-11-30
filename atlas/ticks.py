@@ -84,6 +84,28 @@ def mark_done(store: Store, loop_id: int, source: str, now: datetime | None = No
     return store.apply(inbox_id, actions, actor="user")
 
 
+def claim_done(store: Store, loop_id: int, source: str, now: datetime | None = None) -> dict | None:
+    """A completed iPhone reminder may be a dismissed notification, so it only CLAIMS the loop
+    done (done_claimed -> verifying) and asks; a tick in the sheet or "так" then closes it."""
+    loop = store.loop(loop_id)
+    if loop is None or loop["state"] in ("closed", "done_claimed", "verifying"):
+        return None
+    how = SOURCE_TEXT.get(source, source)
+    text = f"Позначено виконаним ({how}, {_local(now)}): справа #{loop_id} «{loop['title']}»"
+    inbox_id, _ = store.ingest(source, f"claim:{loop_id}:v{loop['version']}", text)
+    actions: list[dict[str, Any]] = []
+    for to in _PATH[loop["state"]]:
+        a = {"type": "transition_loop", "id": loop_id, "to": to}
+        if to == "done_claimed":
+            a["evidence"] = text
+        actions.append(a)
+    actions.append({"type": "ask_question", "object_type": "loop", "object_id": loop_id,
+                    "missing_field": "confirm_close",
+                    "text": f"Нагадування «{loop['title']}» позначено виконаним на iPhone. Підтверджуєш? "
+                            "«Так» або галочка в таблиці — закрию справу."})
+    return store.apply(inbox_id, actions, actor="user")
+
+
 def reopen(store: Store, loop_id: int, source: str, now: datetime | None = None) -> dict | None:
     """The user took the tick off a closed loop: it is open again (journal keeps everything)."""
     loop = store.loop(loop_id)
