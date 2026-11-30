@@ -86,6 +86,13 @@ class Store:
         self.conn.executescript(SCHEMA_PATH.read_text(encoding="utf-8"))
         self.conn.execute("INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_version', ?)",
                           (SCHEMA_VERSION,))
+        self._migrate()
+
+    def _migrate(self) -> None:
+        """Additive changes to an existing database (never drops or rewrites data)."""
+        cols = {r[1] for r in self.conn.execute("PRAGMA table_info(entries)")}
+        if "people" not in cols:   # who took a decision / who was involved (as written)
+            self.conn.execute("ALTER TABLE entries ADD COLUMN people TEXT")
 
     def close(self) -> None:
         self.conn.close()
@@ -395,10 +402,11 @@ class _ApplyContext:
     def do_create_entry(self, a: dict[str, Any]) -> None:
         self._require(a, "kind", "text")
         self._only({k: v for k, v in a.items() if k not in ("type", "ref")},
-                   ("kind", "text", "happened_at", "summary"), "create_entry")
+                   ("kind", "text", "happened_at", "summary", "people"), "create_entry")
         cur = self.c.execute(
-            "INSERT INTO entries(inbox_id, happened_at, kind, text, summary) VALUES (?,?,?,?,?)",
-            (self.inbox["id"], a.get("happened_at"), a["kind"], a["text"], a.get("summary")))
+            "INSERT INTO entries(inbox_id, happened_at, kind, text, summary, people) VALUES (?,?,?,?,?,?)",
+            (self.inbox["id"], a.get("happened_at"), a["kind"], a["text"], a.get("summary"),
+             a.get("people")))
         entry = self._get("entries", cur.lastrowid)
         self._event("entry", entry["id"], "created", {"before": None, "after": entry})
         self._remember(a, "entry", entry["id"])

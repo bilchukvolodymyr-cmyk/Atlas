@@ -98,6 +98,10 @@ Waiting for someone -> waiting. Cancelled / not needed -> dropped. Missing essen
 - confirm_done: ONLY when the message confirms that a loop which is already in state \
 done_claimed or verifying is really finished (e.g. answers "так" to the confirmation question).
 - note: something that happened, a decision, a problem. kind: event | note | decision | problem.
+  A decision is anything agreed or decided that should be remembered later ("вирішили", \
+"домовились", "з сьогодні", "відтепер", "abbiamo deciso", "da oggi", "d'ora in poi", a new rule \
+or procedure): kind decision, text = what was decided, assigned_by = who decided it, copied \
+exactly as written (null if not said).
 - idea: a new idea (title, text). update_idea: idea_id + idea_status or new text.
 - metric: a daily number. metric = snake_case English name (known names listed below; reuse \
 them), value = the number exactly as said, site = "polo1" | "polo2" | null (null = whole warehouse).
@@ -106,6 +110,9 @@ that date on, so record it only when the user states the percent for a day/week/
 - ask: one short question when something essential is missing or ambiguous (who, by when, \
 which loop). about = "$L1" or "loop:12". missing_field = the field name. Do not ask about \
 things that are merely optional.
+- Awaited answers: when a message or email brings what an open waiting_for loop waits for \
+(the person in waiting_on answered, the document arrived), emit change_state done_claimed for \
+that loop (code asks him to confirm). A partial or "later" answer -> update_loop next_action.
 - answer: question_id of an open question that this message answers (plus the item that uses \
 the answer, e.g. update_loop).
 
@@ -398,6 +405,9 @@ def translate(message: str, items: list[dict[str, Any]], now: datetime, store: A
         elif t == "note":
             kind = item.get("kind") if item.get("kind") in ENTRY_KINDS else "note"
             action = {"type": "create_entry", "kind": kind, "text": item.get("text") or quote}
+            who = checked_name(item, "assigned_by")
+            if who:
+                action["people"] = who
             happened = resolve_due_past(item, now, out)
             if happened:
                 action["happened_at"] = happened

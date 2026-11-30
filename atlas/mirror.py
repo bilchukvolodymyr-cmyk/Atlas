@@ -38,6 +38,7 @@ LOOPS = "Цикли"
 METRICS = "Показники по днях"
 DECISIONS = "Рішення та правила"
 MONTHS = "Підсумки по місяцях"
+PEOPLE = "Люди"
 SORTED = {METRICS, MONTHS}     # tabs whose rows are always in key (date) order
 WEEKDAYS = ["пн", "вт", "ср", "чт", "пт", "сб", "нд"]
 MONTH_NAMES = ["січень", "лютий", "березень", "квітень", "травень", "червень", "липень",
@@ -64,21 +65,24 @@ HEADERS: dict[str, list[str]] = {
              "Днів з програмою розвантажень", "Розвантажень за місяць (машин)",
              "Середньо розвантажень на день", "Шин за програмою за місяць (шт.)",
              "Зміна до попереднього місяця", "Примітка"],
-    DECISIONS: ["ID", "Дата", "Текст", "Коротко", "Створено з запису (ID журналу)"],
+    DECISIONS: ["ID", "Дата", "Текст", "Коротко", "Створено з запису (ID журналу)", "Хто вирішив"],
 }
+from .followup import PEOPLE_HEADER, people_rows  # noqa: E402  (no cycle: followup imports no mirror)
+HEADERS[PEOPLE] = PEOPLE_HEADER
 
 KIND = {"task": "справа", "reminder": "нагадування", "waiting_for": "чекаю відповідь",
         "agreement": "домовленість"}
 STATE = {"needs_info": "бракує даних", "active": "в роботі", "waiting": "чекаю",
          "done_claimed": "кажуть, що зроблено", "verifying": "перевіряю",
-         "closed": "закрито", "dropped": "скасовано"}
+         "closed": "✅ закрито", "dropped": "скасовано"}
 DONE = {"self": "достатньо мого слова", "artifact": "потрібен доказ (фото/файл)",
         "deferred": "перевірити пізніше"}
 IMPORTANCE = {"low": "низька", "normal": "звичайна", "high": "висока"}
 INBOX_STATUS = {"new": "нове", "processing": "обробляється", "done": "оброблено",
                 "failed": "помилка, повторю"}
 SOURCE = {"icloud": "iPhone", "gmail": "Пошта (Gmail)", "programma": "Пошта: програма розвантажень",
-          "turni": "Таблиця змін", "shortcut": "iPhone", "web": "веб", "cli": "Mac (вручну)"}
+          "turni": "Таблиця змін", "sheet": "Галочка в таблиці",
+          "reminders": "iPhone: Нагадування", "shortcut": "iPhone", "web": "веб", "cli": "Mac (вручну)"}
 OBJ = {"loop": "справа", "entry": "запис", "idea": "ідея", "metric": "показник",
        "question": "питання"}
 ENTRY_KIND = {"event": "подія", "note": "нотатка", "decision": "рішення", "problem": "проблема"}
@@ -307,8 +311,9 @@ def decision_rows(c: sqlite3.Connection) -> dict[str, list[Any]]:
     rows = {}
     for e in c.execute("SELECT e.*, i.received_at FROM entries e JOIN inbox i ON i.id=e.inbox_id "
                        "WHERE e.kind='decision' ORDER BY e.id"):
+        who = e["people"] if "people" in e.keys() else None
         rows[str(e["id"])] = [e["id"], local(e["happened_at"] or e["received_at"]), e["text"],
-                              e["summary"] or "", e["inbox_id"]]
+                              e["summary"] or "", e["inbox_id"], who or ""]
     return rows
 
 
@@ -317,7 +322,7 @@ def build(db: str | os.PathLike) -> dict[str, dict[str, list[Any]]]:
     c.row_factory = sqlite3.Row
     try:
         return {JOURNAL: journal_rows(c), LOOPS: loop_rows(c), METRICS: metric_rows(c),
-                MONTHS: month_rows(c), DECISIONS: decision_rows(c)}
+                MONTHS: month_rows(c), DECISIONS: decision_rows(c), PEOPLE: people_rows(c)}
     finally:
         c.close()
 
@@ -547,14 +552,44 @@ def from_config(db: str | os.PathLike, path: str | os.PathLike = "~/Atlas/sheets
 
 class AutoMirror:
     """Picks up ~/Atlas/sheets.json when it appears, without restarting the service.
-    After a failure it waits before trying again (a Claude call is not free of limits)."""
+    After a failure it waits before trying again (a Claude call is not free of limits).
+
+    With the Claude Code writer it also handles the "✓ Виконано" checkboxes (atlas.ticks):
+    every `ticks_every` seconds (06:00-23:00) the ticks are read and applied BEFORE the rows are
+    written, and the checkbox column is rewritten after them, so it always matches the rows."""
 
     def __init__(self, db: str | os.PathLike, path: str | os.PathLike = "~/Atlas/sheets.json",
-                 clock: Callable[[], float] | None = None, retry_after: float = 300.0):
+                 clock: Callable[[], float] | None = None, retry_after: float = 300.0,
+                 ticks: Any = None):
         import time
         self.db, self.path, self.mirror = db, path, None
         self.clock = clock or time.time
         self.retry_after, self.not_before = retry_after, 0.0
+        self.ticks, self.ticks_every, self.next_ticks = ticks, 600.0, 0.0
+        self.ticks_hours = (6, 23)
+
+    def _make_ticks(self) -> None:
+        cfg = load_config(self.path) or {}
+        if self.ticks is not None or not cfg.get("spreadsheet_id") or cfg.get("ticks") is False:
+            return
+        from .ticks import SheetTicks
+        from .turni import ClaudeCodeSheetsReader
+        self.ticks_every = float(cfg.get("ticks_minutes", 10)) * 60
+        self.ticks = SheetTicks(self.db, ClaudeCodeSheetsReader(model=cfg.get("ticks_model", "haiku")),
+                                self.mirror.post, cfg["spreadsheet_id"],
+                                mirror_state=self.mirror.state_path)
+
+    def _read_ticks(self) -> None:
+        if self.ticks is None or self.clock() < self.next_ticks:
+            return
+        hour = datetime.fromtimestamp(self.clock(), TZ).hour
+        if not self.ticks_hours[0] <= hour < self.ticks_hours[1]:
+            return
+        self.next_ticks = self.clock() + self.ticks_every
+        try:
+            self.ticks.read_and_apply()
+        except Exception as exc:      # never blocks the mirror; tried again next period
+            log.warning("reading ticks failed, will retry: %s", exc)
 
     def sync(self) -> dict[str, int]:
         if self.clock() < self.not_before:
@@ -563,8 +598,13 @@ class AutoMirror:
             self.mirror = from_config(self.db, self.path)
             if self.mirror is None:
                 return {"sent": 0, "updated": 0, "appended": 0}
+            self._make_ticks()
         try:
-            return self.mirror.sync()
+            self._read_ticks()
+            counts = self.mirror.sync()
+            if self.ticks is not None:
+                self.ticks.write_column()
+            return counts
         except Exception:
             self.not_before = self.clock() + self.retry_after
             raise

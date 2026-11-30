@@ -81,7 +81,7 @@ def test_sent_once_then_only_changes(db, tmp_path):
     sheet = FakeSheet()
     m = Mirror(db, "u", "t", state=tmp_path / "m.db", post=sheet)
     first = m.sync()
-    assert first["appended"] == first["sent"] == 5 and first["updated"] == 0
+    assert first["appended"] == first["sent"] == 6 and first["updated"] == 0
     assert m.sync()["sent"] == 0 and sheet.calls == 1          # nothing changed -> nothing sent
     s = Store(db)
     i, _ = s.ingest("icloud", "m2", "етикетки зроблено")
@@ -100,8 +100,8 @@ def test_lost_state_file_resends_without_duplicates(db, tmp_path):
     Mirror(db, "u", "t", state=tmp_path / "m.db", post=sheet).sync()
     (tmp_path / "m.db").unlink()
     r = Mirror(db, "u", "t", state=tmp_path / "m.db", post=sheet).sync()
-    assert r["updated"] == 5 and r["appended"] == 0
-    assert sum(len(t) for t in sheet.tabs.values()) == 5
+    assert r["updated"] == 6 and r["appended"] == 0
+    assert sum(len(t) for t in sheet.tabs.values()) == 6
 
 
 def test_failure_is_retried_next_time(db, tmp_path):
@@ -109,7 +109,7 @@ def test_failure_is_retried_next_time(db, tmp_path):
     m = Mirror(db, "u", "t", state=tmp_path / "m.db", post=sheet)
     with pytest.raises(OSError):
         m.sync()
-    assert m.sync()["sent"] == 5
+    assert m.sync()["sent"] == 6
 
 
 def test_bad_token_is_an_error(db, tmp_path):
@@ -136,7 +136,7 @@ def test_auto_mirror_waits_for_config(db, tmp_path):
     mod.http_post = sheet
     try:
         auto.mirror = mod.Mirror(db, "u", "t", state=tmp_path / "m.db", post=sheet)
-        assert auto.sync()["sent"] == 5
+        assert auto.sync()["sent"] == 6
     finally:
         mod.http_post = orig
 
@@ -187,7 +187,7 @@ def test_claude_code_writer_fixed_rows_no_duplicates(db, tmp_path):
     fake = FakeClaude()
     w = ClaudeCodeSheets("SID", runner=fake, executable="claude")
     m = Mirror(db, "", "", state=tmp_path / "m.db", post=w)
-    assert m.sync()["sent"] == 5
+    assert m.sync()["sent"] == 6
     assert fake.grid[METRICS][1] == HEADERS_M and fake.grid[METRICS][2][0] == "2026-07-01"
     assert fake.grid[JOURNAL][2][0] == 1
     assert "--allowedTools" in fake.cmds[0] and "SID" not in fake.cmds[0]
@@ -208,7 +208,7 @@ def test_claude_code_writer_unconfirmed_write_is_retried(db, tmp_path):
     with pytest.raises(MirrorError):
         m.sync()
     fake.lie = False
-    assert m.sync()["sent"] == 5
+    assert m.sync()["sent"] == 6
 
 
 def test_ranges_are_grouped_and_quoted():
