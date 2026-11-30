@@ -179,6 +179,15 @@ def test_reminders_created_updated_and_completion_closes_loop(tmp_path):
     assert Store(tmp_path / "atlas.db").loop(2)["state"] == "closed"
 
 
+def test_no_reminder_for_a_time_already_past(tmp_path):
+    s = make(tmp_path)
+    seed(s)
+    rem = FakeRem()
+    f = FollowUp(tmp_path / "atlas.db", rem, Ledger(tmp_path / "f.db"), digests_dir=tmp_path / "d")
+    assert f.sync_loop_reminders(NOW.replace(hour=14))["created"] == 0   # 13:00 already past
+    assert rem.items == {}
+
+
 def test_digest_once_per_day_and_old_one_completed(tmp_path):
     s = make(tmp_path)
     seed(s)

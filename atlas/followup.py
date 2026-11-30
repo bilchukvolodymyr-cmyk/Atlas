@@ -453,9 +453,10 @@ class FollowUp:
             when = _dt(l.get("remind_at"))
             if when is None:
                 continue
-            due = _dt(l.get("due_at"))
-            if have is None and (due or when) < now - timedelta(days=1):
-                continue                                   # long past: the digests cover it
+            if have is None and when <= now:
+                # its time has passed: a new reminder would fire at once and could be dismissed
+                # by a tap meant for the notification; the digests list it instead
+                continue
             title = l["title"]
             notes = "; ".join(x for x in (f"Строк: {_due_text(l)}" if l.get("due_at") else "",
                                           _who(l), f"Atlas, справа #{l['id']}. Познач виконаним тут "
