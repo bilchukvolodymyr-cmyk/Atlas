@@ -25,23 +25,29 @@ var P = [['6A','Polo 1',4],['6B','Polo 2',5],['6C','Polo 3',6]], cur = 0, open =
 var LBL = {'Consumer':'Consumer (vettura)','Truck':'Truck','Agri':'Agri','Moto':'Moto','Sacchetti':'Sacchetti','Camere':'Camere','Calze':'Calze','Industriali':'Industriali','Accessori':'Accessori','Da classificare':'Без класу'};
 function cls(r){var o=[];String(r[13]||'').split(' · ').forEach(function(x){var m=/^(.+) (\d+)\/(\d+)\/(\d+)$/.exec(x);if(m){var v=+m[2+cur];if(v>0)o.push([m[1],v]);}});return o.sort(function(a,b){return b[1]-a[1];});}
 function tg(g){open[g]=!open[g];draw();}
+// Хвилини в таблиці рахуються від часу читання LEA; тут перераховуємо від «зараз».
+var AGE=(function(){var m=/(\d{2})\.(\d{2})\.(\d{4}) (\d{2}):(\d{2})/.exec(D.head||'');if(!m)return 0;
+  return Math.max(0,Math.round((Date.now()-new Date(+m[3],+m[2]-1,+m[1],+m[4],+m[5]))/60000));})();
+function lv(v){return v<=60?'ТЕРМІНОВО':v<=120?'скоро':'ок';}
 var COL = {'ТЕРМІНОВО':'#d93025','скоро':'#f29900','cut-off минув':'#80868b'};
 function esc(s){return String(s).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});}
 function fmt(v){return v>=60?Math.floor(v/60)+' год '+(v%60)+' хв':v+' хв';}
 function tot(i){return D.rows.reduce(function(a,r){return a+(+r[i]||0);},0);}
 function draw(){
-  document.getElementById('bar').innerHTML='<b>Препарація</b>'+esc(D.head);
+  document.getElementById('bar').innerHTML='<b>Препарація</b>'+esc(D.head)+(AGE>40?'<div style="margin-top:6px;background:#f29900;color:#000;border-radius:6px;padding:4px 8px">⚠ Дані LEA '+fmt(AGE)+' тому — нового звіту ще нема</div>':'');
   document.getElementById('seg').innerHTML=P.map(function(p,k){
     return '<button class="'+(k==cur?'on':'')+'" onclick="cur='+k+';draw()">'+p[1]+'<br>'+tot(p[2])+'</button>';}).join('');
   var i=P[cur][2];
   var rs=D.rows.filter(function(r){return +r[i]>0;});
   document.getElementById('list').innerHTML=rs.map(function(r){
-    var c=COL[r[10]]||'#188038', m=r[3]===''?'':(+r[3]>=0?r[3]+' хв':'минув');
+    var cm=r[3]===''?null:+r[3]-AGE, dm=(r[12]===''||r[12]==null)?null:+r[12]-AGE;
+    var st=cm!=null?(cm<0?'cut-off минув':lv(cm)):dm!=null&&dm>=0?lv(dm):'';
+    var c=COL[st]||'#188038', m=cm==null?'':(cm>=0?fmt(cm):'минув');
     var cs=open[r[0]]?cls(r):null;
     return '<div class="c'+(+r[i]?'':' done')+'" style="border-left-color:'+c+'" onclick="tg(\''+esc(r[0])+'\')"><div class="t"><b>'+esc(r[0])+'</b> '+esc(r[1]||'—')+
       '</div><div class="n">'+(+r[i])+' pz</div><div class="s">'+(r[2]?'cut-off '+esc(r[2]):'без cut-off')+
       (m?' · <span style="color:'+c+'">'+m+'</span>':'')+(r[9]?' · '+esc(r[9]):'')+
-      (r[11]?'<br>🚚 виїзд '+esc(r[11])+(r[12]!==''&&r[12]!=null?' · <b>'+fmt(+r[12])+'</b>':''):'')+
+      (r[11]?'<br>🚚 виїзд '+esc(r[11])+(dm!=null?' · <b>'+(dm>=0?fmt(dm):'вже виїхала')+'</b>':''):'')+
       (cs?'':(r[13]?' <span class="hint">· натисни: класи</span>':''))+'</div>'+
       (cs?'<div class="cl">'+(cs.length?cs.map(function(x){return '<div><span>'+esc(LBL[x[0]]||x[0])+'</span><b>'+x[1]+' pz</b></div>';}).join(''):'<div>Немає розбивки в звіті LEA</div>')+'</div>':'')+
       '</div>';}).join('') ||
