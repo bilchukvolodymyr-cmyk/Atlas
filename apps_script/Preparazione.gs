@@ -178,8 +178,11 @@ function writeNow_(ss, s) {
     tr[t.giro] = (tr[t.giro] ? tr[t.giro] + '; ' : '') + t.tot + ' pz → ' + t.to + ' (' + t.when + ')';
   });
   var now = s.readAt;
-  var rows = Object.keys(s.giri).filter(function (g) { return s.giri[g].tot > 0; }).map(function (g) {
-    var x = s.giri[g], info = m[g] || m[g.replace(/_61$/, '')] || {};
+  var keys = {};
+  Object.keys(s.giri).forEach(function (g) { if (s.giri[g].tot > 0) keys[g] = true; });
+  Object.keys(tr).forEach(function (g) { keys[g] = true; });  // ready to move, nothing left to prepare
+  var rows = Object.keys(keys).map(function (g) {
+    var x = s.giri[g] || { '6A': 0, '6B': 0, '6C': 0, tot: 0, tipo: '' }, info = m[g] || m[g.replace(/_61$/, '')] || {};
     var mins = minutesTo_(now, info.cutoff);
     var stato = mins == null ? 'без cut-off' : mins < 0 ? 'cut-off минув' : mins <= 60 ? 'ТЕРМІНОВО' : mins <= 120 ? 'скоро' : 'ок';
     return [g, info.name || '', info.cutoff || '', mins == null ? '' : mins, x['6A'], x['6B'], x['6C'], x.tot, x.tipo, tr[g] || '', stato];
