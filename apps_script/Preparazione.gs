@@ -1,0 +1,251 @@
+/**
+ * Atlas — Препарація (монітор LEA).
+ *
+ * Кожні 30 хв читає (ТІЛЬКИ ЧИТАЄ) листи монітора «WMS LEA - dd/mm/yyyy, hh:mm»
+ * від depositoseriate@gruppoconnect.it і пише в таблицю «Atlas — пам'ять»:
+ *   «Препарація (нові зверху)» — рядок на кожен лист, колонка «Бачив»;
+ *   «Препарація по днях»       — підсумок за день (перераховується щоразу);
+ *   «Giro зараз»               — останній стан по кожному giro з cut-off;
+ *   «Giro — довідник»          — giro → назва, cut-off (редагується вручну, має пріоритет).
+ * Поли: 6A = Polo 1, 6B = Polo 2, 6C = Polo 3.
+ * Чесність: LEA не дає DONE/фізичної видачі — «вийшло зі списку» ≠ «зроблено».
+ * Пошта не змінюється (без міток, без «прочитано»).
+ */
+
+var SHEET_ID = '1hrlOUY8juI88KrX3odeA3lydVJgI1Vm2BZbIwdG77wE';
+var QUERY = 'from:depositoseriate@gruppoconnect.it subject:"WMS LEA" newer_than:3d';
+var TAB_LOG = 'Препарація (нові зверху)';
+var TAB_DAYS = 'Препарація по днях';
+var TAB_NOW = 'Giro зараз';
+var TAB_MASTER = 'Giro — довідник';
+var POLI = ['6A', '6B', '6C'];
+var TIPI = ['AP', 'TP', 'CD', 'SD', 'Altro'];
+var LOG_HEAD = ['Час LEA', 'Залишок разом', 'Polo 1 (6A)', 'Polo 2 (6B)', 'Polo 3 (6C)',
+  'AP', 'TP', 'SD', 'Altro', 'Додалось за інтервал', 'Вийшло зі списку', 'Підтверджено (мінімум)',
+  'Інтервал, хв', 'BGRE прогноз', 'BGRE P1', 'BGRE P2', 'BGRE P3', 'Бачив', 'id листа'];
+
+// ------------------------------------------------------------------ parsing (pure)
+function int_(s) { return s == null ? null : parseInt(String(s).replace(/\./g, ''), 10); }
+function find_(rx, text) { var m = text.match(rx); return m ? int_(m[1]) : null; }
+
+function parseReport(subject, body) {
+  var sm = /^WMS LEA - (\d{2})\/(\d{2})\/(\d{4}), (\d{2}):(\d{2})$/.exec(String(subject || '').trim());
+  if (!sm) return null;
+  var text = String(body || '').replace(/\s+/g, ' ');
+  var lm = /Lettura LEA: (\d{2})\/(\d{2})\/(\d{4}), (\d{2}):(\d{2})/.exec(text) || sm;
+  var s = {
+    readAt: new Date(+lm[3], +lm[2] - 1, +lm[1], +lm[4], +lm[5]),
+    residuo: find_(/\| Residuo attuale \| ([\d.]+) pz/, text),
+    nuovo: find_(/Entrato nello stampato: \+?(-?[\d.]+) pz/, text),
+    uscito: find_(/Uscito dal residuo aperto: (-?[\d.]+) pz/, text),
+    confermato: find_(/Completato confermato: (-?[\d.]+) pz/, text),
+    intervallo: find_(/Intervallo reale: (\d+) min/, text),
+    polo: {}, tipo: {}, bgre: null, bgrePolo: {}, giri: {}, cutoffs: {}, transfers: []
+  };
+  POLI.forEach(function (p) {
+    var v = find_(new RegExp('\\| ' + p + ' \\| [\\d.]+ pz \\| [+-][\\d.]+ pz \\| -?[\\d.]+ pz \\| ([\\d.]+) pz'), text);
+    if (v == null) v = find_(new RegExp('\\| ' + p + ' \\d{2}/\\d{2}/\\d{4} \\| \\d{2}:\\d{2} DA COMPLETARE: ([\\d.]+)'), text);
+    if (v != null) s.polo[p] = v;
+  });
+  var bil = /BILANCIO PER TIPO DI LAVORO(.*?)PRIORITA/.exec(text);
+  if (bil) TIPI.forEach(function (t) {
+    var v = find_(new RegExp('\\| ' + t + ' \\| [\\d.]+ pz \\| [+-][\\d.]+ pz \\| [\\d.]+ pz \\| -?[\\d.]+ pz \\| ([\\d.]+) pz'), bil[1]);
+    if (v != null) s.tipo[t] = v;
+  });
+  var bg = /BGRE \([^)]*\): ([\d.]+) pz nel programma complessivo\. 6A : ([\d.]+) pz \| 6B : ([\d.]+) pz \| 6C : ([\d.]+) pz/.exec(text);
+  if (bg) { s.bgre = int_(bg[1]); s.bgrePolo = { '6A': int_(bg[2]), '6B': int_(bg[3]), '6C': int_(bg[4]) }; }
+
+  // Per giro: "GIRO 1700 Voce 6A 6B 6C Totale Da completare 29 pz 22 pz 1 pz 52 pz TP 29 pz ..."
+  var grx = /GIRO (\S+) Voce 6A 6B 6C Totale Da completare ([\d.]+) pz ([\d.]+) pz ([\d.]+) pz ([\d.]+) pz (AP|TP|CD|SD|Altro)\b/g, g;
+  while ((g = grx.exec(text)) !== null) {
+    s.giri[g[1]] = { '6A': int_(g[2]), '6B': int_(g[3]), '6C': int_(g[4]), tot: int_(g[5]), tipo: g[6] };
+  }
+  // Configured cut-offs: "1. 7123 BS / BG BASSA / CREMA OVEST | SAME DAY | cut-off 12:00 | uscita 13:30 | 40 pz"
+  var crx = /\d+\. (\S+) ([^|]+?) \| [^|]+ \| cut-off (\d{2}:\d{2}) \| uscita (\d{2}:\d{2})/g, c;
+  while ((c = crx.exec(text)) !== null) s.cutoffs[c[1]] = { name: c[2].trim(), cutoff: c[3], uscita: c[4] };
+  // Transfers: "TRASFERIMENTI A POLO 2 | CARICO POMERIGGIO 12:00-13:00 | Giro | Da 6A | Da 6C | DA TRASFERIRE | ... | 6109 | 51 pz | 10 pz | 61 pz |"
+  var trx = /TRASFERIMENTI A (POLO \d) \| ([^|]+?) \| Giro \| Da (6[ABC]) \| Da (6[ABC]) \| DA TRASFERIRE \|(.*?)Totale \|/g, t;
+  while ((t = trx.exec(text)) !== null) {
+    var rrx = /\| (\d{4}\S*) \| ([\d.]+) pz \| ([\d.]+) pz \| ([\d.]+) pz/g, r;
+    while ((r = rrx.exec(t[5])) !== null) {
+      s.transfers.push({ to: t[1], when: t[2].trim(), giro: r[1], from1: t[3], q1: int_(r[2]), from2: t[4], q2: int_(r[3]), tot: int_(r[4]) });
+    }
+  }
+  if (s.residuo == null && !Object.keys(s.polo).length) return null;
+  return s;
+}
+
+// ------------------------------------------------------------------ sheet helpers
+function tab_(ss, name, head) {
+  var sh = ss.getSheetByName(name);
+  if (!sh) {
+    sh = ss.insertSheet(name);
+    if (head) {
+      sh.getRange(1, 1, 1, head.length).setValues([head]).setFontWeight('bold')
+        .setBackground('#0b4f4a').setFontColor('#ffffff').setWrap(true);
+      sh.setFrozenRows(1);
+    }
+  }
+  return sh;
+}
+
+function seenIds_(sh) {
+  var n = sh.getLastRow();
+  if (n < 2) return {};
+  var ids = sh.getRange(2, LOG_HEAD.length, Math.min(n - 1, 2000), 1).getValues();
+  var seen = {};
+  ids.forEach(function (r) { if (r[0]) seen[r[0]] = true; });
+  return seen;
+}
+
+// ------------------------------------------------------------------ main (trigger)
+function runPreparazione() {
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(30000)) return;
+  try {
+    var ss = SpreadsheetApp.openById(SHEET_ID);
+    var log = tab_(ss, TAB_LOG, LOG_HEAD);
+    var seen = seenIds_(log);
+    var msgs = [];
+    GmailApp.search(QUERY, 0, 100).forEach(function (th) {
+      th.getMessages().forEach(function (m) { msgs.push(m); });
+    });
+    msgs.sort(function (a, b) { return a.getDate() - b.getDate(); });
+    var latest = null, added = 0;
+    msgs.forEach(function (m) {
+      var s = parseReport(m.getSubject(), m.getPlainBody());
+      if (!s) return;
+      latest = { s: s, id: m.getId() };
+      if (seen[m.getId()]) return;
+      log.insertRowBefore(2);
+      log.getRange(2, 1, 1, LOG_HEAD.length).setValues([[
+        s.readAt, s.residuo, s.polo['6A'], s.polo['6B'], s.polo['6C'],
+        s.tipo.AP, s.tipo.TP, s.tipo.SD, s.tipo.Altro, s.nuovo, s.uscito, s.confermato,
+        s.intervallo, s.bgre, s.bgrePolo['6A'], s.bgrePolo['6B'], s.bgrePolo['6C'], false, m.getId()]]
+        .map(function (r) { return r.map(function (v) { return v == null ? '' : v; }); }));
+      log.getRange(2, LOG_HEAD.length - 1).insertCheckboxes();
+      log.getRange(2, 1).setNumberFormat('dd.MM.yyyy HH:mm');
+      added++;
+    });
+    if (latest) {
+      updateMaster_(ss, latest.s);
+      writeNow_(ss, latest.s);
+    }
+    writeDays_(ss, log);
+    console.log('runPreparazione: messages=' + msgs.length + ' added=' + added);
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function updateMaster_(ss, s) {
+  var sh = tab_(ss, TAB_MASTER, ['Giro', 'Назва', 'Cut-off', 'Uscita', 'Джерело', 'Примітка']);
+  var vals = sh.getLastRow() > 1 ? sh.getRange(2, 1, sh.getLastRow() - 1, 5).getValues() : [];
+  var have = {};
+  vals.forEach(function (r) { have[String(r[0])] = true; });
+  var rows = [];
+  Object.keys(s.cutoffs).forEach(function (g) {
+    if (!have[g]) rows.push([g, s.cutoffs[g].name, s.cutoffs[g].cutoff, s.cutoffs[g].uscita, 'монітор', '']);
+  });
+  if (rows.length) sh.getRange(sh.getLastRow() + 1, 1, rows.length, 6).setNumberFormat('@').setValues(rows);
+}
+
+function master_(ss) {
+  var sh = ss.getSheetByName(TAB_MASTER), map = {};
+  if (!sh || sh.getLastRow() < 2) return map;
+  // Manual rows win: rows whose source is not 'монітор'/'BGRE' are read last.
+  var vals = sh.getRange(2, 1, sh.getLastRow() - 1, 5).getDisplayValues();
+  var rank = function (src) { return src === 'BGRE' ? 0 : src === 'монітор' ? 1 : 2; };
+  vals.sort(function (a, b) { return rank(a[4]) - rank(b[4]); });
+  vals.forEach(function (r) { if (r[0]) map[r[0]] = { name: r[1], cutoff: r[2], uscita: r[3] }; });
+  return map;
+}
+
+function minutesTo_(now, hhmm) {
+  if (!/^\d{1,2}:\d{2}$/.test(hhmm || '')) return null;
+  var p = hhmm.split(':');
+  var t = new Date(now.getFullYear(), now.getMonth(), now.getDate(), +p[0], +p[1]);
+  return Math.round((t - now) / 60000);
+}
+
+function writeNow_(ss, s) {
+  var sh = tab_(ss, TAB_NOW, null);
+  sh.clear();
+  sh.clearConditionalFormatRules();
+  var m = master_(ss);
+  var tr = {};
+  s.transfers.forEach(function (t) {
+    tr[t.giro] = (tr[t.giro] ? tr[t.giro] + '; ' : '') + t.tot + ' pz → ' + t.to + ' (' + t.when + ')';
+  });
+  var now = s.readAt;
+  var rows = Object.keys(s.giri).filter(function (g) { return s.giri[g].tot > 0; }).map(function (g) {
+    var x = s.giri[g], info = m[g] || m[g.replace(/_61$/, '')] || {};
+    var mins = minutesTo_(now, info.cutoff);
+    var stato = mins == null ? 'без cut-off' : mins < 0 ? 'cut-off минув' : mins <= 60 ? 'ТЕРМІНОВО' : mins <= 120 ? 'скоро' : 'ок';
+    return [g, info.name || '', info.cutoff || '', mins == null ? '' : mins, x['6A'], x['6B'], x['6C'], x.tot, x.tipo, tr[g] || '', stato];
+  });
+  var order = { 'ТЕРМІНОВО': 0, 'скоро': 1, 'ок': 2, 'без cut-off': 3, 'cut-off минув': 4 };
+  rows.sort(function (a, b) {
+    return (order[a[10]] - order[b[10]]) || ((a[3] === '' ? 9999 : a[3]) - (b[3] === '' ? 9999 : b[3])) || (b[7] - a[7]);
+  });
+  var head = ['Giro', 'Назва', 'Cut-off', 'Хв до cut-off', 'Polo 1 (6A)', 'Polo 2 (6B)', 'Polo 3 (6C)', 'Разом', 'Тип', 'Перенести', 'Стан'];
+  sh.getRange(1, 1).setValue('Стан LEA на ' + Utilities.formatDate(now, Session.getScriptTimeZone(), 'dd.MM.yyyy HH:mm')
+    + ' · залишок ' + (s.residuo || 0) + ' pz · Polo 1: ' + (s.polo['6A'] || 0) + ' · Polo 2: ' + (s.polo['6B'] || 0)
+    + ' · Polo 3: ' + (s.polo['6C'] || 0) + ' · BGRE прогноз: ' + (s.bgre || '—')).setFontWeight('bold');
+  sh.getRange(2, 1).setValue('Залишок = відкриті надруковані списки в LEA. «Перенести» — колли CREATED між поли. Cut-off: «Giro — довідник».')
+    .setFontColor('#666666');
+  sh.getRange(3, 1, 1, head.length).setValues([head]).setFontWeight('bold').setBackground('#0b4f4a').setFontColor('#ffffff');
+  sh.setFrozenRows(3);
+  if (rows.length) {
+    var rg = sh.getRange(4, 1, rows.length, head.length);
+    sh.getRange(4, 1, rows.length, 3).setNumberFormat('@');
+    rg.setValues(rows);
+    var col = 'K4:K' + (3 + rows.length), rules = [];
+    [['ТЕРМІНОВО', '#f4c7c3'], ['скоро', '#fce8b2'], ['cut-off минув', '#e0e0e0']].forEach(function (p) {
+      rules.push(SpreadsheetApp.newConditionalFormatRule().whenFormulaSatisfied('=$K4="' + p[0] + '"')
+        .setBackground(p[1]).setRanges([sh.getRange('A4:K' + (3 + rows.length))]).build());
+    });
+    sh.setConditionalFormatRules(rules);
+  }
+  sh.setColumnWidth(2, 260); sh.setColumnWidth(10, 220);
+}
+
+function writeDays_(ss, log) {
+  var n = log.getLastRow();
+  if (n < 2) return;
+  var vals = log.getRange(2, 1, n - 1, LOG_HEAD.length).getValues();
+  var tz = Session.getScriptTimeZone(), days = {};
+  vals.forEach(function (r) {
+    if (!(r[0] instanceof Date)) return;
+    var d = Utilities.formatDate(r[0], tz, 'yyyy-MM-dd'), h = +Utilities.formatDate(r[0], tz, 'H') * 60 + +Utilities.formatDate(r[0], tz, 'm');
+    var x = days[d] || (days[d] = { pts: [], add: 0, out: 0, bgre: 0, n: 0 });
+    x.pts.push({ m: h, v: +r[1] || 0, p: [+r[2] || 0, +r[3] || 0, +r[4] || 0] });
+    x.add += +r[9] || 0; x.out += +r[10] || 0; x.bgre = Math.max(x.bgre, +r[13] || 0); x.n++;
+  });
+  var near = function (pts, mins) {
+    var best = null;
+    pts.forEach(function (p) { if (Math.abs(p.m - mins) <= 45 && (!best || Math.abs(p.m - mins) < Math.abs(best.m - mins))) best = p; });
+    return best ? best.v : '';
+  };
+  var head = ['День', 'Листів', 'Залишок о 6:00', 'о 12:00', 'о 18:00', 'Останній', 'Піковий',
+    'Polo 1 (останній)', 'Polo 2 (останній)', 'Polo 3 (останній)', 'Додалось за день', 'Вийшло зі списку за день', 'BGRE прогноз (макс.)'];
+  var rows = Object.keys(days).sort().reverse().map(function (d) {
+    var x = days[d];
+    x.pts.sort(function (a, b) { return a.m - b.m; });
+    var last = x.pts[x.pts.length - 1];
+    return [d, x.n, near(x.pts, 360), near(x.pts, 720), near(x.pts, 1080), last.v,
+      Math.max.apply(null, x.pts.map(function (p) { return p.v; })), last.p[0], last.p[1], last.p[2], x.add, x.out, x.bgre || ''];
+  });
+  var sh = tab_(ss, TAB_DAYS, head);
+  if (sh.getLastRow() > 1) sh.getRange(2, 1, sh.getLastRow() - 1, head.length).clearContent();
+  sh.getRange(2, 1, rows.length, head.length).setValues(rows);
+}
+
+/** Run once by hand: trigger every 30 min. */
+function setupPreparazione() {
+  ScriptApp.getProjectTriggers().forEach(function (t) {
+    if (t.getHandlerFunction() === 'runPreparazione') ScriptApp.deleteTrigger(t);
+  });
+  ScriptApp.newTrigger('runPreparazione').timeBased().everyMinutes(30).create();
+  runPreparazione();
+}
