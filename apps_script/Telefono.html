@@ -16,12 +16,13 @@
 <div class="bar" id="bar"></div>
 <div class="seg" id="seg"></div>
 <div id="list"></div>
-<div class="note">Залишок = відкриті надруковані списки в LEA (pz). Оновлюється кожні 30 хв; потягни сторінку вниз, щоб оновити.</div>
+<div class="note">Залишок = відкриті надруковані списки в LEA (pz). Виїзд навети — з плану PIANO NAVETTE. Оновлюється кожні 30 хв; потягни сторінку вниз, щоб оновити.</div>
 <script>
 var D = <?!= data ?>;
 var P = [['6A','Polo 1',4],['6B','Polo 2',5],['6C','Polo 3',6]], cur = 0;
 var COL = {'ТЕРМІНОВО':'#d93025','скоро':'#f29900','cut-off минув':'#80868b'};
 function esc(s){return String(s).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});}
+function fmt(v){return v>=60?Math.floor(v/60)+' год '+(v%60)+' хв':v+' хв';}
 function tot(i){return D.rows.reduce(function(a,r){return a+(+r[i]||0);},0);}
 function draw(){
   document.getElementById('bar').innerHTML='<b>Препарація</b>'+esc(D.head);
@@ -33,7 +34,8 @@ function draw(){
     var c=COL[r[10]]||'#188038', m=r[3]===''?'':(+r[3]>=0?r[3]+' хв':'минув');
     return '<div class="c'+(+r[i]?'':' done')+'" style="border-left-color:'+c+'"><div class="t"><b>'+esc(r[0])+'</b> '+esc(r[1]||'—')+
       '</div><div class="n">'+(+r[i])+' pz</div><div class="s">'+(r[2]?'cut-off '+esc(r[2]):'без cut-off')+
-      (m?' · <span style="color:'+c+'">'+m+'</span>':'')+(r[9]?' · '+esc(r[9]):'')+'</div></div>';}).join('') ||
+      (m?' · <span style="color:'+c+'">'+m+'</span>':'')+(r[9]?' · '+esc(r[9]):'')+
+      (r[11]?'<br>🚚 виїзд '+esc(r[11])+(r[12]!==''&&r[12]!=null?' · <b>'+fmt(+r[12])+'</b>':''):'')+'</div></div>';}).join('') ||
     '<div class="note">Нічого не лишилось.</div>';
 }
 draw();
