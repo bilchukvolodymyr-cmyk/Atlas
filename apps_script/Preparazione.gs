@@ -252,3 +252,15 @@ function setupPreparazione() {
   ScriptApp.newTrigger('runPreparazione').timeBased().everyMinutes(30).create();
   runPreparazione();
 }
+
+// ------------------------------------------------------------------ phone page (web app)
+/** Phone page: reads «Giro зараз» (already written by runPreparazione) and shows it per polo. */
+function doGet(e) {
+  var ss = SpreadsheetApp.openById(SHEET_ID), sh = ss.getSheetByName(TAB_NOW);
+  var head = sh ? sh.getRange(1, 1).getDisplayValue() : '';
+  var n = sh ? sh.getLastRow() : 0;
+  var rows = n >= 4 ? sh.getRange(4, 1, n - 3, 11).getDisplayValues() : [];
+  var t = HtmlService.createTemplateFromFile('Telefono');
+  t.data = JSON.stringify({ head: head, rows: rows });
+  return t.evaluate().setTitle('Препарація').addMetaTag('viewport', 'width=device-width, initial-scale=1');
+}

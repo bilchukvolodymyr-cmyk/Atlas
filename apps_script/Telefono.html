@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html><head><base target="_top"><meta charset="utf-8">
+<style>
+ body{margin:0;font-family:-apple-system,Segoe UI,Arial,sans-serif;background:#fff;color:#202124}
+ .bar{background:#0b4f4a;color:#fff;padding:14px 14px 10px;font-size:14px}
+ .bar b{font-size:20px;display:block;margin-bottom:2px}
+ .seg{display:flex;gap:6px;padding:10px;position:sticky;top:0;background:#fff;z-index:2}
+ .seg button{flex:1;border:0;border-radius:10px;padding:10px 0;font-size:16px;font-weight:700;background:#e8eaed;color:#202124}
+ .seg button.on{background:#0b4f4a;color:#fff}
+ .c{margin:8px 10px;padding:10px 12px;border-radius:10px;background:#fafafa;box-shadow:0 1px 2px #0002;
+    display:grid;grid-template-columns:1fr auto;border-left:6px solid #188038}
+ .t{font-size:17px}.n{font-size:24px;font-weight:700;grid-row:span 2;align-self:center;padding-left:8px}
+ .s{font-size:13px;color:#555}.done{opacity:.55}
+ .note{padding:8px 12px;font-size:13px;color:#666}
+</style></head><body>
+<div class="bar" id="bar"></div>
+<div class="seg" id="seg"></div>
+<div id="list"></div>
+<div class="note">Залишок = відкриті надруковані списки в LEA (pz). Оновлюється кожні 30 хв; потягни сторінку вниз, щоб оновити.</div>
+<script>
+var D = <?!= data ?>;
+var P = [['6A','Polo 1',4],['6B','Polo 2',5],['6C','Polo 3',6]], cur = 0;
+var COL = {'ТЕРМІНОВО':'#d93025','скоро':'#f29900','cut-off минув':'#80868b'};
+function esc(s){return String(s).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});}
+function tot(i){return D.rows.reduce(function(a,r){return a+(+r[i]||0);},0);}
+function draw(){
+  document.getElementById('bar').innerHTML='<b>Препарація</b>'+esc(D.head);
+  document.getElementById('seg').innerHTML=P.map(function(p,k){
+    return '<button class="'+(k==cur?'on':'')+'" onclick="cur='+k+';draw()">'+p[1]+'<br>'+tot(p[2])+'</button>';}).join('');
+  var i=P[cur][2];
+  var rs=D.rows.filter(function(r){return +r[i]>0 || (r[9] && r[9].indexOf(P[cur][1].toUpperCase())>=0);});
+  document.getElementById('list').innerHTML=rs.map(function(r){
+    var c=COL[r[10]]||'#188038', m=r[3]===''?'':(+r[3]>=0?r[3]+' хв':'минув');
+    return '<div class="c'+(+r[i]?'':' done')+'" style="border-left-color:'+c+'"><div class="t"><b>'+esc(r[0])+'</b> '+esc(r[1]||'—')+
+      '</div><div class="n">'+(+r[i])+' pz</div><div class="s">'+(r[2]?'cut-off '+esc(r[2]):'без cut-off')+
+      (m?' · <span style="color:'+c+'">'+m+'</span>':'')+(r[9]?' · '+esc(r[9]):'')+'</div></div>';}).join('') ||
+    '<div class="note">Нічого не лишилось.</div>';
+}
+draw();
+</script></body></html>
