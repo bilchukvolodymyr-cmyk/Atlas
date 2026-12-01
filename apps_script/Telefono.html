@@ -12,6 +12,8 @@
  .t{font-size:17px}.n{font-size:24px;font-weight:700;grid-row:span 2;align-self:center;padding-left:8px}
  .s{font-size:13px;color:#555}.done{opacity:.55}
  .note{padding:8px 12px;font-size:13px;color:#666}
+ .cl{grid-column:1/-1;margin-top:8px;border-top:1px solid #ddd;padding-top:6px;font-size:15px}
+ .cl div{display:flex;justify-content:space-between;padding:2px 0}.hint{font-size:12px;color:#999}
 </style></head><body>
 <div class="bar" id="bar"></div>
 <div class="seg" id="seg"></div>
@@ -19,7 +21,10 @@
 <div class="note">Залишок = відкриті надруковані списки в LEA (pz). Виїзд навети — з плану PIANO NAVETTE. Оновлюється кожні 30 хв; потягни сторінку вниз, щоб оновити.</div>
 <script>
 var D = <?!= data ?>;
-var P = [['6A','Polo 1',4],['6B','Polo 2',5],['6C','Polo 3',6]], cur = 0;
+var P = [['6A','Polo 1',4],['6B','Polo 2',5],['6C','Polo 3',6]], cur = 0, open = {};
+var LBL = {'Consumer':'Consumer (vettura)','Truck':'Truck','Agri':'Agri','Moto':'Moto','Sacchetti':'Sacchetti','Camere':'Camere','Calze':'Calze','Industriali':'Industriali','Accessori':'Accessori','Da classificare':'Без класу'};
+function cls(r){var o=[];String(r[13]||'').split(' · ').forEach(function(x){var m=/^(.+) (\d+)\/(\d+)\/(\d+)$/.exec(x);if(m){var v=+m[2+cur];if(v>0)o.push([m[1],v]);}});return o.sort(function(a,b){return b[1]-a[1];});}
+function tg(g){open[g]=!open[g];draw();}
 var COL = {'ТЕРМІНОВО':'#d93025','скоро':'#f29900','cut-off минув':'#80868b'};
 function esc(s){return String(s).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});}
 function fmt(v){return v>=60?Math.floor(v/60)+' год '+(v%60)+' хв':v+' хв';}
@@ -32,10 +37,14 @@ function draw(){
   var rs=D.rows.filter(function(r){return +r[i]>0;});
   document.getElementById('list').innerHTML=rs.map(function(r){
     var c=COL[r[10]]||'#188038', m=r[3]===''?'':(+r[3]>=0?r[3]+' хв':'минув');
-    return '<div class="c'+(+r[i]?'':' done')+'" style="border-left-color:'+c+'"><div class="t"><b>'+esc(r[0])+'</b> '+esc(r[1]||'—')+
+    var cs=open[r[0]]?cls(r):null;
+    return '<div class="c'+(+r[i]?'':' done')+'" style="border-left-color:'+c+'" onclick="tg(\''+esc(r[0])+'\')"><div class="t"><b>'+esc(r[0])+'</b> '+esc(r[1]||'—')+
       '</div><div class="n">'+(+r[i])+' pz</div><div class="s">'+(r[2]?'cut-off '+esc(r[2]):'без cut-off')+
       (m?' · <span style="color:'+c+'">'+m+'</span>':'')+(r[9]?' · '+esc(r[9]):'')+
-      (r[11]?'<br>🚚 виїзд '+esc(r[11])+(r[12]!==''&&r[12]!=null?' · <b>'+fmt(+r[12])+'</b>':''):'')+'</div></div>';}).join('') ||
+      (r[11]?'<br>🚚 виїзд '+esc(r[11])+(r[12]!==''&&r[12]!=null?' · <b>'+fmt(+r[12])+'</b>':''):'')+
+      (cs?'':(r[13]?' <span class="hint">· натисни: класи</span>':''))+'</div>'+
+      (cs?'<div class="cl">'+(cs.length?cs.map(function(x){return '<div><span>'+esc(LBL[x[0]]||x[0])+'</span><b>'+x[1]+' pz</b></div>';}).join(''):'<div>Немає розбивки в звіті LEA</div>')+'</div>':'')+
+      '</div>';}).join('') ||
     '<div class="note">Нічого не лишилось.</div>';
 }
 draw();
