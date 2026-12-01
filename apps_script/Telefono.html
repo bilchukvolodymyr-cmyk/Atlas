@@ -28,7 +28,7 @@ function draw(){
   document.getElementById('seg').innerHTML=P.map(function(p,k){
     return '<button class="'+(k==cur?'on':'')+'" onclick="cur='+k+';draw()">'+p[1]+'<br>'+tot(p[2])+'</button>';}).join('');
   var i=P[cur][2];
-  var rs=D.rows.filter(function(r){return +r[i]>0 || (r[9] && r[9].indexOf(P[cur][1].toUpperCase())>=0);});
+  var rs=D.rows.filter(function(r){return +r[i]>0;});
   document.getElementById('list').innerHTML=rs.map(function(r){
     var c=COL[r[10]]||'#188038', m=r[3]===''?'':(+r[3]>=0?r[3]+' хв':'минув');
     return '<div class="c'+(+r[i]?'':' done')+'" style="border-left-color:'+c+'"><div class="t"><b>'+esc(r[0])+'</b> '+esc(r[1]||'—')+

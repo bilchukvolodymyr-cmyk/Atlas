@@ -180,7 +180,6 @@ function writeNow_(ss, s) {
   var now = s.readAt;
   var keys = {};
   Object.keys(s.giri).forEach(function (g) { if (s.giri[g].tot > 0) keys[g] = true; });
-  Object.keys(tr).forEach(function (g) { keys[g] = true; });  // ready to move, nothing left to prepare
   var rows = Object.keys(keys).map(function (g) {
     var x = s.giri[g] || { '6A': 0, '6B': 0, '6C': 0, tot: 0, tipo: '' }, info = m[g] || m[g.replace(/_61$/, '')] || {};
     var mins = minutesTo_(now, info.cutoff);
