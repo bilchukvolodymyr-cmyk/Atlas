@@ -123,24 +123,52 @@ function movMerge_(oldRows, recs, received, msgId) {
   return kept;
 }
 
-/** Сирі рядки → таблиця по днях (нові зверху). */
-function movDays_(raw) {
+/** 'yyyy-mm-dd' + n днів */
+function movAddDay_(iso, n) {
+  var d = new Date(Date.UTC(+iso.slice(0, 4), +iso.slice(5, 7) - 1, +iso.slice(8, 10) + n));
+  return d.toISOString().slice(0, 10);
+}
+
+/**
+ * Сирі рядки → таблиця по днях (нові зверху).
+ * Кожен робочий день (Пн–Сб) від першого дня з даними до lastIso показано окремим рядком;
+ * якщо за день файлу немає — рядок з позначкою «❌ файлу немає» і порожніми числами (не нулі).
+ */
+function movDays_(raw, lastIso) {
   var by = {};
   raw.forEach(function (r) {
-    var d = by[r[0]] || (by[r[0]] = { dir: {}, catIn: {}, catOut: {}, kgIn: 0, kgOut: 0, inn: 0, out: 0, other: 0 });
+    var d = by[r[0]] || (by[r[0]] = { dir: {}, catIn: {}, catOut: {}, kgIn: 0, kgOut: 0, inn: 0, out: 0, other: 0, src: '' });
     var dir = r[2], q = Number(r[3]) || 0, kg = Number(r[4]) || 0;
     d.dir[dir] = (d.dir[dir] || 0) + q;
     if (/^In( AP)?$/.test(dir)) { d.inn += q; d.kgIn += kg; d.catIn[r[1]] = (d.catIn[r[1]] || 0) + q; }
     else if (/^Out/.test(dir)) { d.out += q; d.kgOut += kg; d.catOut[r[1]] = (d.catOut[r[1]] || 0) + q; }
     else d.other += q;
+    var s = r[5] instanceof Date ? Utilities.formatDate(r[5], 'Europe/Rome', 'yyyy-MM-dd HH:mm') : String(r[5] || '');
+    if (s > d.src) d.src = s;
   });
-  var head = ['Дата', 'День', 'Прийнято, шт (In + In AP)', 'Відвантажено, шт (Out + Out AP + Out2.0)',
+  var head = ['Дата', 'День', 'Дані', 'Прийнято, шт (In + In AP)', 'Відвантажено, шт (Out + Out AP + Out2.0)',
     'Вага прийнято, т', 'Вага відвантажено, т'];
   MOV_DIRS.forEach(function (x) { head.push(x); });
   MOV_CATS.forEach(function (c) { head.push(c + ' прийнято'); head.push(c + ' відвантажено'); });
-  var rows = Object.keys(by).sort().reverse().map(function (k) {
-    var d = by[k], p = k.split('-'), dt = new Date(+p[0], +p[1] - 1, +p[2]);
-    var row = [dt, MOV_GG[dt.getDay()], d.inn, d.out, Math.round(d.kgIn) / 1000, Math.round(d.kgOut) / 1000];
+  var keys = Object.keys(by).sort();
+  if (!keys.length) return { head: head, rows: [] };
+  var last = lastIso && lastIso > keys[keys.length - 1] ? lastIso : keys[keys.length - 1];
+  var all = [];
+  for (var k = keys[0]; k <= last; k = movAddDay_(k, 1)) {
+    var wd = new Date(Date.UTC(+k.slice(0, 4), +k.slice(5, 7) - 1, +k.slice(8, 10))).getUTCDay();
+    if (by[k] || wd !== 0) all.push(k);
+  }
+  var rows = all.reverse().map(function (k) {
+    var p = k.split('-'), dt = new Date(+p[0], +p[1] - 1, +p[2]);
+    var wd = new Date(Date.UTC(+p[0], +p[1] - 1, +p[2])).getUTCDay();
+    var d = by[k], n = head.length;
+    if (!d) {
+      var empty = [dt, MOV_GG[wd], '❌ файлу немає'];
+      while (empty.length < n) empty.push('');
+      return empty;
+    }
+    var src = d.src ? '✅ файл ' + d.src.slice(8, 10) + '.' + d.src.slice(5, 7) : '✅';
+    var row = [dt, MOV_GG[wd], src, d.inn, d.out, Math.round(d.kgIn) / 1000, Math.round(d.kgOut) / 1000];
     MOV_DIRS.forEach(function (x) { row.push(d.dir[x] || 0); });
     MOV_CATS.forEach(function (c) { row.push(d.catIn[c] || 0); row.push(d.catOut[c] || 0); });
     return row;
@@ -189,7 +217,12 @@ function movWrite_(ss, raw) {
     shR.getRange(2, 1, raw.length, 1).setNumberFormat('dd.MM.yyyy');
     shR.getRange(2, 6, raw.length, 1).setNumberFormat('dd.MM.yyyy HH:mm');
   }
-  var t = movDays_(raw);
+  movWriteDays_(ss, raw);
+}
+
+function movWriteDays_(ss, raw) {
+  var y = new Date(); y.setDate(y.getDate() - 1);
+  var t = movDays_(raw, Utilities.formatDate(y, 'Europe/Rome', 'yyyy-MM-dd'));
   var shD = movTab_(ss, MOV_DAYS, t.head, false);
   shD.getRange(1, 1, 1, t.head.length).setValues([t.head]);
   if (shD.getFilter()) shD.getFilter().remove();
@@ -198,9 +231,9 @@ function movWrite_(ss, raw) {
   if (t.rows.length) {
     shD.getRange(2, 1, t.rows.length, t.head.length).setValues(t.rows);
     shD.getRange(2, 1, t.rows.length, 1).setNumberFormat('dd.MM.yyyy');
-    shD.getRange(2, 3, t.rows.length, 2).setNumberFormat('#,##0');
-    shD.getRange(2, 5, t.rows.length, 2).setNumberFormat('#,##0.0');
-    shD.getRange(2, 7, t.rows.length, t.head.length - 6).setNumberFormat('#,##0');
+    shD.getRange(2, 4, t.rows.length, 2).setNumberFormat('#,##0');
+    shD.getRange(2, 6, t.rows.length, 2).setNumberFormat('#,##0.0');
+    shD.getRange(2, 8, t.rows.length, t.head.length - 7).setNumberFormat('#,##0');
   }
   shD.getRange(1, 1, Math.max(2, t.rows.length + 1), t.head.length).createFilter();
 }
@@ -221,7 +254,16 @@ function runMovimenti() {
         if (d > last) msgs.push({ m: m, d: d });
       });
     });
-    if (!msgs.length) return;
+    if (!msgs.length) {
+      // Раз на день перебудувати аркуш, щоб нові дні без файлу з'являлись як «❌ файлу немає».
+      var today = Utilities.formatDate(new Date(), 'Europe/Rome', 'yyyy-MM-dd');
+      if (props.getProperty('movDaysOn') !== today) {
+        var ss0 = SpreadsheetApp.openById(MOV_SHEET_ID);
+        movWriteDays_(ss0, movReadRaw_(movTab_(ss0, MOV_RAW, MOV_RAW_HEAD, true)));
+        props.setProperty('movDaysOn', today);
+      }
+      return;
+    }
     msgs.sort(function (a, b) { return a.d - b.d; });
     var ss = SpreadsheetApp.openById(MOV_SHEET_ID);
     var raw = movReadRaw_(movTab_(ss, MOV_RAW, MOV_RAW_HEAD, true));
@@ -251,6 +293,23 @@ function setupMovimenti() {
     if (t.getHandlerFunction() === 'runMovimenti') ScriptApp.deleteTrigger(t);
   });
   ScriptApp.newTrigger('runMovimenti').timeBased().everyHours(1).create();
+}
+
+/** Разове завантаження історії: files = [{id, rec:'yyyy-MM-dd HH:mm', recs:[[дата,кат,напрям,шт,кг],...]}] у хронологічному порядку. */
+function movImportFiles_(files) {
+  var ss = SpreadsheetApp.openById(MOV_SHEET_ID);
+  var raw = movReadRaw_(movTab_(ss, MOV_RAW, MOV_RAW_HEAD, true));
+  files.forEach(function (f) {
+    raw = movMerge_(raw, f.recs.map(function (r) { return { date: r[0], cat: r[1], dir: r[2], qty: r[3], kg: r[4] }; }), f.rec, 'zimbra:' + f.id);
+  });
+  movWrite_(ss, raw);
+  return raw.length;
+}
+
+/** Перерахувати аркуш по днях (без нових листів) — щоранку, щоб з'являлись рядки «файлу немає». */
+function movRefreshDays() {
+  var ss = SpreadsheetApp.openById(MOV_SHEET_ID);
+  movWriteDays_(ss, movReadRaw_(movTab_(ss, MOV_RAW, MOV_RAW_HEAD, true)));
 }
 
 if (typeof module !== 'undefined') module.exports = { movReadSheet_: movReadSheet_, movParseRows_: movParseRows_, movMerge_: movMerge_, movDays_: movDays_ };
