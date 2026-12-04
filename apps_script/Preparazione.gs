@@ -333,7 +333,7 @@ function writeDays_(ss, log) {
     var conf = 0; later.forEach(function (r) { conf += +r[11] || 0; });
     var bgre = Math.max.apply(null, rs.map(function (r) { return +r[13] || 0; }));
     var note = !later.length ? 'лише 1 звіт за день' : !full ? 'по полях немає даних «додалось/вийшло» (старі листи)' :
-      miss ? miss + ' звіт(и) без даних по полях — тому перевірка ≠ 0' : '';
+      miss ? miss + ' звіт(и) без даних по полях — цифри дня неповні' : '';
     row.push(tot[0], full ? tot[1] : '', full ? tot[2] : '', tot[3], conf,
       full && ok ? tot[0] + tot[1] - tot[2] - tot[3] : '', bgre || '', note);
     var mk = d.slice(0, 7);
@@ -351,30 +351,37 @@ function writeDays_(ss, log) {
     rows.push(t);
     m.rows.forEach(function (r) { rows.push(r); });
   });
-  var sh = tab_(ss, TAB_DAYS, null);
+  // Компактний вигляд (04.12, користувач): лише «≈ зроблено» по полях + «підтверджено LEA».
+  var bold = monthRows.map(function (r) { return r - 3; });
+  var out = rows.map(function (r) { return [r[0], r[1], r[6], r[10], r[14], r[18], r[20], r[23]]; });
+  writeCompact_(ss, TAB_DAYS, ['День', 'День тижня', 'Polo 1: ≈ зроблено, pz', 'Polo 2: ≈ зроблено, pz', 'Polo 3: ≈ зроблено, pz',
+    'Разом: ≈ зроблено, pz', 'Разом: точно підтверджено LEA (мінімум), pz', 'Примітка'], out, bold);
+}
+
+var COMPACT_NOTE = 'Джерело — звіти монітора LEA (кожні ~30 хв, дані з 01.12.2026). ' +
+  '«≈ зроблено» = скільки штук за день вийшло з відкритих надрукованих списків. Майже все це приготовлене, але LEA не відрізняє ' +
+  'приготоване від скасованого чи перенесеного, тому це верхня межа. «Підтверджено LEA» = нижня межа: те, що LEA точно позначила виконаним. ' +
+  'Справжня цифра — між ними. Точний факт LEA у звітах не дає.';
+
+function writeCompact_(ss, name, head, rows, boldRows) {
+  var W = head.length, sh = tab_(ss, name, null);
   if (sh.getFilter()) sh.getFilter().remove();
   sh.clear();
-  if (sh.getMaxColumns() < W) sh.insertColumnsAfter(sh.getMaxColumns(), W - sh.getMaxColumns());
-  sh.getRange(1, 1).setValue('Джерело — звіти монітора LEA (кожні ~30 хв; дані є з 01.12.2026). ' +
-    'Початок / кінець дня = залишок відкритих надрукованих списків у першому / останньому звіті дня. ' +
-    'Додалось = нові надруковані списки за день. Вийшло зі списку = на скільки зменшився залишок; LEA не підтверджує, ' +
-    'що все це фізично приготовлено (частину могли скасувати або перенести). Підтверджено LEA = мінімум, позначений у LEA виконаним. ' +
-    'Для кожного Polo: початок + додалось − вийшло = кінець.').setWrap(true).setFontStyle('italic');
+  if (sh.getMaxColumns() > W + 2) sh.deleteColumns(W + 3, sh.getMaxColumns() - W - 2);
+  sh.getRange(1, 1).setValue(COMPACT_NOTE).setWrap(true).setFontStyle('italic');
   sh.getRange(1, 1, 1, W).merge();
-  sh.setRowHeight(1, 60);
+  sh.setRowHeight(1, 75);
   sh.getRange(2, 1, 1, W).setValues([head]).setFontWeight('bold').setBackground('#0b4f4a').setFontColor('#ffffff').setWrap(true);
   sh.setFrozenColumns(0); sh.setFrozenRows(2);
-  if (rows.length) {
-    sh.getRange(3, 1, rows.length, W).setValues(rows);
-    sh.getRange(3, 1, rows.length, 1).setNumberFormat('dd.MM.yyyy');
-    sh.getRange(3, 3, rows.length, W - 3).setHorizontalAlignment('right');
-    monthRows.forEach(function (r) { sh.getRange(r, 1, 1, W).setFontWeight('bold').setBackground('#e6f2f1'); });
-  }
-  var colors = ['#e8f0fe', '#fef7e0', '#f3e8fd', '#e6f4ea'];
-  [0, 1, 2, 3].forEach(function (i) { sh.getRange(2, 5 + 4 * i, 1, 4).setBackground(['#1a56b0', '#b06f00', '#7b3fb0', '#1e7a3c'][i]);
-    if (rows.length) sh.getRange(3, 5 + 4 * i, rows.length, 4).setBackground(colors[i]); });
-  monthRows.forEach(function (r) { sh.getRange(r, 1, 1, W).setBackground('#cfe3e1'); });
-  sh.setColumnWidth(1, 150); sh.setColumnWidth(4, 110); sh.setColumnWidth(W, 260);
+  if (!rows.length) return;
+  sh.getRange(3, 1, rows.length, W).setValues(rows);
+  sh.getRange(3, 1, rows.length, 1).setNumberFormat('dd.MM.yyyy');
+  sh.getRange(3, 3, rows.length, W - 3).setHorizontalAlignment('right').setFontSize(12);
+  sh.getRange(3, W - 2, rows.length, 2).setBackground('#e6f4ea');
+  (boldRows || []).forEach(function (r) { sh.getRange(3 + r, 1, 1, W).setFontWeight('bold').setBackground('#cfe3e1'); });
+  sh.setColumnWidth(1, 150);
+  for (var c = 3; c < W; c++) sh.setColumnWidth(c, 120);
+  sh.setColumnWidth(W, 260);
 }
 
 /** «Препарація по типах (дні)»: по днях для кожного типу роботи — початок, додалось, вийшло зі списку, кінець. */
@@ -397,45 +404,32 @@ function writeTypes_(ss, log) {
   Object.keys(days).sort().reverse().forEach(function (d) {
     var rs = days[d].sort(function (a, b) { return a.t - b.t; }), first = rs[0], last = rs[rs.length - 1];
     var row = [new Date(+d.slice(0, 4), +d.slice(5, 7) - 1, +d.slice(8, 10)), WD[first.t.getDay()], rs.length,
-      Utilities.formatDate(first.t, tz, 'HH:mm') + ' – ' + Utilities.formatDate(last.t, tz, 'HH:mm')];
+      Utilities.formatDate(first.t, tz, 'HH:mm') + ' – ' + Utilities.formatDate(last.t, tz, 'HH:mm')], conf = 0;
     TYPE_ORDER.forEach(function (tt) {
       var k = tt[0], st = first.b[k] ? first.b[k][0] : 0, en = last.b[k] ? last.b[k][0] : 0, out = 0;
       rs.slice(1).forEach(function (x) { out += x.b[k] ? x.b[k][1] : 0; });
       var add = en - st + out; // LEA не дає «нове» по типах — рахуємо: кінець − початок + вийшло
+      rs.slice(1).forEach(function (x) { conf += x.b[k] ? (x.b[k][2] || 0) : 0; });
       row.push(st, add, out, en);
       var T = tot[k] || (tot[k] = [0, 0]); T[0] += add; T[1] += out;
     });
     var neg = row.some(function (v, i) { return i > 4 && (i - 5) % 4 === 0 && v < 0; });
     row.push(rs.length < 2 ? 'лише 1 звіт за день' : neg ? 'від’ємне «додалось»: пропущені звіти або giro змінило тип — цифри «додалось» неточні' : '');
+    row.conf = conf; tot.conf = (tot.conf || 0) + conf;
     rows.push(row); nd++;
   });
-  var sum = ['Разом за всі дні', '', nd + ' дн.', ''];
-  TYPE_ORDER.forEach(function (tt) { var T = tot[tt[0]] || [0, 0]; sum.push('', T[0], T[1], ''); });
-  sum.push('сума по днях');
-  rows.unshift(sum);
-  var sh = tab_(ss, TAB_TYPES, null);
-  if (sh.getFilter()) sh.getFilter().remove();
-  sh.clear();
-  if (sh.getMaxColumns() < W) sh.insertColumnsAfter(sh.getMaxColumns(), W - sh.getMaxColumns());
-  sh.getRange(1, 1).setValue('Джерело — звіти монітора LEA, таблиця «BILANCIO PER TIPO DI LAVORO» (усі поли разом, штуки). ' +
-    'Початок / кінець дня = залишок відкритих надрукованих списків цього типу в першому / останньому звіті дня. ' +
-    'Вийшло зі списку = сума «Uscito dal residuo» за день (LEA не підтверджує, що все фізично приготовлено). ' +
-    'Додалось розраховано: кінець − початок + вийшло (LEA по типах «нове» не рахує). Тип giro — як у LEA (SD, MR, TP, AP, CD, Altro).')
-    .setWrap(true).setFontStyle('italic');
-  sh.getRange(1, 1, 1, W).merge();
-  sh.setRowHeight(1, 60);
-  sh.getRange(2, 1, 1, W).setValues([head]).setFontWeight('bold').setBackground('#0b4f4a').setFontColor('#ffffff').setWrap(true);
-  sh.setFrozenColumns(0); sh.setFrozenRows(2);
-  sh.getRange(3, 1, rows.length, W).setValues(rows);
-  sh.getRange(4, 1, rows.length - 1, 1).setNumberFormat('dd.MM.yyyy');
-  sh.getRange(3, 3, rows.length, W - 3).setHorizontalAlignment('right');
-  var hc = ['#1a56b0', '#b06f00', '#1e7a3c', '#7b3fb0', '#5f6368', '#5f6368'], bc = ['#e8f0fe', '#fef7e0', '#e6f4ea', '#f3e8fd', '#f1f3f4', '#f8f9fa'];
-  TYPE_ORDER.forEach(function (t, i) {
-    sh.getRange(2, 5 + 4 * i, 1, 4).setBackground(hc[i]);
-    sh.getRange(4, 5 + 4 * i, rows.length - 1, 4).setBackground(bc[i]);
+  // Компактний вигляд (04.12, користувач): лише «≈ зроблено» по типах + «підтверджено LEA».
+  var out = rows.map(function (r) {
+    var o = [r[0], r[1]], t = 0;
+    TYPE_ORDER.forEach(function (tt, i) { o.push(r[6 + 4 * i]); t += r[6 + 4 * i]; });
+    return o.concat([t, r.conf, r[2] < 2 ? 'лише 1 звіт за день' : '']);
   });
-  sh.getRange(3, 1, 1, W).setFontWeight('bold').setBackground('#cfe3e1');
-  sh.setColumnWidth(1, 150); sh.setColumnWidth(4, 110); sh.setColumnWidth(W, 200);
+  var sum = ['Разом за всі дні', nd + ' дн.'], st = 0;
+  TYPE_ORDER.forEach(function (tt) { var T = tot[tt[0]] || [0, 0]; sum.push(T[1]); st += T[1]; });
+  out.unshift(sum.concat([st, tot.conf || 0, 'сума по днях']));
+  var head = ['День', 'День тижня'];
+  TYPE_ORDER.forEach(function (t) { head.push(t[1] + ': ≈ зроблено, pz'); });
+  writeCompact_(ss, TAB_TYPES, head.concat(['Разом: ≈ зроблено, pz', 'Разом: точно підтверджено LEA (мінімум), pz', 'Примітка']), out, [0]);
 }
 
 /** Один раз вручну: дописати в журнал «додалось / вийшло» по полях для листів, записаних до 04.12. */
