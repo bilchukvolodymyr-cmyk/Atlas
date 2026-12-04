@@ -26,7 +26,9 @@ var TIPI = ['AP', 'TP', 'CD', 'SD', 'Altro'];
 var CLASSI = ['Consumer', 'Truck', 'Agri', 'Moto', 'Sacchetti', 'Camere', 'Calze', 'Industriali', 'Accessori', 'Da classificare'];
 var LOG_HEAD = ['Час LEA', 'Залишок разом', 'Polo 1 (6A)', 'Polo 2 (6B)', 'Polo 3 (6C)',
   'AP', 'TP', 'SD', 'Altro', 'Додалось за інтервал', 'Вийшло зі списку', 'Підтверджено (мінімум)',
-  'Інтервал, хв', 'BGRE прогноз', 'BGRE P1', 'BGRE P2', 'BGRE P3', 'Бачив', 'id листа'];
+  'Інтервал, хв', 'BGRE прогноз', 'BGRE P1', 'BGRE P2', 'BGRE P3', 'Бачив', 'id листа',
+  'P1 додалось', 'P1 вийшло', 'P2 додалось', 'P2 вийшло', 'P3 додалось', 'P3 вийшло'];
+var COL_SEEN = 18, COL_ID = 19; // фіксовані колонки «Бачив» і «id листа» у журналі (нові колонки — праворуч)
 
 // ------------------------------------------------------------------ parsing (pure)
 function int_(s) { return s == null ? null : parseInt(String(s).replace(/\./g, ''), 10); }
@@ -44,12 +46,15 @@ function parseReport(subject, body) {
     uscito: find_(/Uscito dal residuo aperto: (-?[\d.]+) pz/, text),
     confermato: find_(/Completato confermato: (-?[\d.]+) pz/, text),
     intervallo: find_(/Intervallo reale: (\d+) min/, text),
-    polo: {}, tipo: {}, bgre: null, bgrePolo: {}, giri: {}, cutoffs: {}, transfers: []
+    polo: {}, flow: {}, tipo: {}, bgre: null, bgrePolo: {}, giri: {}, cutoffs: {}, transfers: []
   };
   POLI.forEach(function (p) {
     var v = find_(new RegExp('\\| ' + p + ' \\| [\\d.]+ pz \\| [+-][\\d.]+ pz \\| -?[\\d.]+ pz \\| ([\\d.]+) pz'), text);
     if (v == null) v = find_(new RegExp('\\| ' + p + ' \\d{2}/\\d{2}/\\d{4} \\| \\d{2}:\\d{2} DA COMPLETARE: ([\\d.]+)'), text);
     if (v != null) s.polo[p] = v;
+    // FLUSSO PER POLO: | 6A | Inizio | +Nuovo | -Ridotto | Ora | — за інтервал від попереднього звіту.
+    var f = new RegExp('\\| ' + p + ' \\| ([\\d.]+) pz \\| \\+([\\d.]+) pz \\| -([\\d.]+) pz \\| ([\\d.]+) pz').exec(text);
+    if (f) s.flow[p] = { inizio: int_(f[1]), nuovo: int_(f[2]), ridotto: int_(f[3]), ora: int_(f[4]) };
   });
   var bil = /BILANCIO PER TIPO DI LAVORO(.*?)PRIORITA/.exec(text);
   if (bil) TIPI.forEach(function (t) {
@@ -104,10 +109,25 @@ function tab_(ss, name, head) {
 function seenIds_(sh) {
   var n = sh.getLastRow();
   if (n < 2) return {};
-  var ids = sh.getRange(2, LOG_HEAD.length, Math.min(n - 1, 2000), 1).getValues();
+  var ids = sh.getRange(2, COL_ID, Math.min(n - 1, 2000), 1).getValues();
   var seen = {};
   ids.forEach(function (r) { if (r[0]) seen[r[0]] = true; });
   return seen;
+}
+
+function flowCells_(s) {
+  var out = [];
+  POLI.forEach(function (p) { var f = s.flow[p]; out.push(f ? f.nuovo : '', f ? f.ridotto : ''); });
+  return out;
+}
+
+/** Журнал створено до 04.12 — дописати заголовки нових колонок, якщо їх ще нема. */
+function ensureLogHead_(log) {
+  if (log.getMaxColumns() < LOG_HEAD.length) log.insertColumnsAfter(log.getMaxColumns(), LOG_HEAD.length - log.getMaxColumns());
+  var h = log.getRange(1, 1, 1, LOG_HEAD.length);
+  if (h.getValues()[0][LOG_HEAD.length - 1] !== LOG_HEAD[LOG_HEAD.length - 1]) {
+    h.setValues([LOG_HEAD]).setFontWeight('bold').setBackground('#0b4f4a').setFontColor('#ffffff').setWrap(true);
+  }
 }
 
 // ------------------------------------------------------------------ main (trigger)
@@ -117,6 +137,7 @@ function runPreparazione() {
   try {
     var ss = SpreadsheetApp.openById(SHEET_ID);
     var log = tab_(ss, TAB_LOG, LOG_HEAD);
+    ensureLogHead_(log);
     var seen = seenIds_(log);
     // Денний ліміт Gmail у Google (01.12 скрипт упирався в нього з 15:48): читаємо ТІЛЬКИ нові листи,
     // тіло листа — лише для ще не записаних. Межа зберігається у властивостях скрипта.
@@ -142,9 +163,9 @@ function runPreparazione() {
       log.getRange(2, 1, 1, LOG_HEAD.length).setValues([[
         s.readAt, s.residuo, s.polo['6A'], s.polo['6B'], s.polo['6C'],
         s.tipo.AP, s.tipo.TP, s.tipo.SD, s.tipo.Altro, s.nuovo, s.uscito, s.confermato,
-        s.intervallo, s.bgre, s.bgrePolo['6A'], s.bgrePolo['6B'], s.bgrePolo['6C'], false, o.id]]
+        s.intervallo, s.bgre, s.bgrePolo['6A'], s.bgrePolo['6B'], s.bgrePolo['6C'], false, o.id].concat(flowCells_(s))]
         .map(function (r) { return r.map(function (v) { return v == null ? '' : v; }); }));
-      log.getRange(2, LOG_HEAD.length - 1).insertCheckboxes();
+      log.getRange(2, COL_SEEN).insertCheckboxes();
       log.getRange(2, 1).setNumberFormat('dd.MM.yyyy HH:mm');
       added++;
     });
@@ -274,28 +295,95 @@ function writeDays_(ss, log) {
   var tz = Session.getScriptTimeZone(), days = {};
   vals.forEach(function (r) {
     if (!(r[0] instanceof Date)) return;
-    var d = Utilities.formatDate(r[0], tz, 'yyyy-MM-dd'), h = +Utilities.formatDate(r[0], tz, 'H') * 60 + +Utilities.formatDate(r[0], tz, 'm');
-    var x = days[d] || (days[d] = { pts: [], add: 0, out: 0, bgre: 0, n: 0 });
-    x.pts.push({ m: h, v: +r[1] || 0, p: [+r[2] || 0, +r[3] || 0, +r[4] || 0] });
-    x.add += +r[9] || 0; x.out += +r[10] || 0; x.bgre = Math.max(x.bgre, +r[13] || 0); x.n++;
+    var d = Utilities.formatDate(r[0], tz, 'yyyy-MM-dd');
+    (days[d] || (days[d] = [])).push(r);
   });
-  var near = function (pts, mins) {
-    var best = null;
-    pts.forEach(function (p) { if (Math.abs(p.m - mins) <= 45 && (!best || Math.abs(p.m - mins) < Math.abs(best.m - mins))) best = p; });
-    return best ? best.v : '';
-  };
-  var head = ['День', 'Листів', 'Залишок о 6:00', 'о 12:00', 'о 18:00', 'Останній', 'Піковий',
-    'Polo 1 (останній)', 'Polo 2 (останній)', 'Polo 3 (останній)', 'Додалось за день', 'Вийшло зі списку за день', 'BGRE прогноз (макс.)'];
-  var rows = Object.keys(days).sort().reverse().map(function (d) {
-    var x = days[d];
-    x.pts.sort(function (a, b) { return a.m - b.m; });
-    var last = x.pts[x.pts.length - 1];
-    return [d, x.n, near(x.pts, 360), near(x.pts, 720), near(x.pts, 1080), last.v,
-      Math.max.apply(null, x.pts.map(function (p) { return p.v; })), last.p[0], last.p[1], last.p[2], x.add, x.out, x.bgre || ''];
+  var WD = ['Нд', 'Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб'], PN = ['Polo 1', 'Polo 2', 'Polo 3'];
+  var MESI = ['Січень', 'Лютий', 'Березень', 'Квітень', 'Травень', 'Червень', 'Липень', 'Серпень', 'Вересень', 'Жовтень', 'Листопад', 'Грудень'];
+  var head = ['День', 'День тижня', 'Звітів LEA', 'Перший – останній звіт'];
+  PN.forEach(function (p) { head.push(p + ': початок дня', p + ': додалось', p + ': вийшло зі списку', p + ': кінець дня'); });
+  head.push('Разом: початок дня', 'Разом: додалось', 'Разом: вийшло зі списку', 'Разом: кінець дня',
+    'Підтверджено LEA (мінімум)', 'Перевірка: початок + додалось − вийшло − кінець', 'BGRE прогноз (макс.)', 'Примітка');
+  var W = head.length, num = function (v) { return v === '' || v == null ? null : +v; };
+  var rows = [], months = {};
+  Object.keys(days).sort().reverse().forEach(function (d) {
+    var rs = days[d].sort(function (a, b) { return a[0] - b[0]; }), first = rs[0], last = rs[rs.length - 1];
+    var later = rs.slice(1), miss = later.filter(function (r) { return r[19] === '' || r[19] == null; }).length;
+    var full = later.length > miss;
+    var row = [new Date(+d.slice(0, 4), +d.slice(5, 7) - 1, +d.slice(8, 10)), WD[first[0].getDay()], rs.length,
+      Utilities.formatDate(first[0], tz, 'HH:mm') + ' – ' + Utilities.formatDate(last[0], tz, 'HH:mm')];
+    var tot = [0, 0, 0, 0], ok = true;
+    [0, 1, 2].forEach(function (i) {
+      var st = num(first[2 + i]), en = num(last[2 + i]), add = 0, out = 0;
+      later.forEach(function (r) { add += +r[19 + 2 * i] || 0; out += +r[20 + 2 * i] || 0; });
+      if (st == null || en == null) ok = false;
+      row.push(st == null ? '' : st, full ? add : '', full ? out : '', en == null ? '' : en);
+      tot[0] += st || 0; tot[1] += add; tot[2] += out; tot[3] += en || 0;
+    });
+    var conf = 0; later.forEach(function (r) { conf += +r[11] || 0; });
+    var bgre = Math.max.apply(null, rs.map(function (r) { return +r[13] || 0; }));
+    var note = !later.length ? 'лише 1 звіт за день' : !full ? 'по полях немає даних «додалось/вийшло» (старі листи)' :
+      miss ? miss + ' звіт(и) без даних по полях — тому перевірка ≠ 0' : '';
+    row.push(tot[0], full ? tot[1] : '', full ? tot[2] : '', tot[3], conf,
+      full && ok ? tot[0] + tot[1] - tot[2] - tot[3] : '', bgre || '', note);
+    var mk = d.slice(0, 7);
+    var m = months[mk] || (months[mk] = { add: [0, 0, 0, 0], out: [0, 0, 0, 0], conf: 0, n: 0, rows: [] });
+    if (full) [0, 1, 2].forEach(function (i) { m.add[i] += row[5 + 4 * i]; m.out[i] += row[6 + 4 * i]; });
+    if (full) { m.add[3] += tot[1]; m.out[3] += tot[2]; }
+    m.conf += conf; m.n++; m.rows.push(row);
   });
-  var sh = tab_(ss, TAB_DAYS, head);
-  if (sh.getLastRow() > 1) sh.getRange(2, 1, sh.getLastRow() - 1, head.length).clearContent();
-  sh.getRange(2, 1, rows.length, head.length).setValues(rows);
+  var monthRows = [];
+  Object.keys(months).sort().reverse().forEach(function (mk) {
+    var m = months[mk], t = [MESI[+mk.slice(5) - 1] + ' ' + mk.slice(0, 4) + ' — разом', '', m.n + ' дн.', ''];
+    [0, 1, 2, 3].forEach(function (i) { t.push('', m.add[i], m.out[i], ''); });
+    t.push(m.conf, '', '', 'сума по днях');
+    monthRows.push(rows.length + 3);
+    rows.push(t);
+    m.rows.forEach(function (r) { rows.push(r); });
+  });
+  var sh = tab_(ss, TAB_DAYS, null);
+  if (sh.getFilter()) sh.getFilter().remove();
+  sh.clear();
+  if (sh.getMaxColumns() < W) sh.insertColumnsAfter(sh.getMaxColumns(), W - sh.getMaxColumns());
+  sh.getRange(1, 1).setValue('Джерело — звіти монітора LEA (кожні ~30 хв; дані є з 01.12.2026). ' +
+    'Початок / кінець дня = залишок відкритих надрукованих списків у першому / останньому звіті дня. ' +
+    'Додалось = нові надруковані списки за день. Вийшло зі списку = на скільки зменшився залишок; LEA не підтверджує, ' +
+    'що все це фізично приготовлено (частину могли скасувати або перенести). Підтверджено LEA = мінімум, позначений у LEA виконаним. ' +
+    'Для кожного Polo: початок + додалось − вийшло = кінець.').setWrap(true).setFontStyle('italic');
+  sh.getRange(1, 1, 1, W).merge();
+  sh.setRowHeight(1, 60);
+  sh.getRange(2, 1, 1, W).setValues([head]).setFontWeight('bold').setBackground('#0b4f4a').setFontColor('#ffffff').setWrap(true);
+  sh.setFrozenColumns(0); sh.setFrozenRows(2);
+  if (rows.length) {
+    sh.getRange(3, 1, rows.length, W).setValues(rows);
+    sh.getRange(3, 1, rows.length, 1).setNumberFormat('dd.MM.yyyy');
+    sh.getRange(3, 3, rows.length, W - 3).setHorizontalAlignment('right');
+    monthRows.forEach(function (r) { sh.getRange(r, 1, 1, W).setFontWeight('bold').setBackground('#e6f2f1'); });
+  }
+  var colors = ['#e8f0fe', '#fef7e0', '#f3e8fd', '#e6f4ea'];
+  [0, 1, 2, 3].forEach(function (i) { sh.getRange(2, 5 + 4 * i, 1, 4).setBackground(['#1a56b0', '#b06f00', '#7b3fb0', '#1e7a3c'][i]);
+    if (rows.length) sh.getRange(3, 5 + 4 * i, rows.length, 4).setBackground(colors[i]); });
+  monthRows.forEach(function (r) { sh.getRange(r, 1, 1, W).setBackground('#cfe3e1'); });
+  sh.setColumnWidth(1, 150); sh.setColumnWidth(4, 110); sh.setColumnWidth(W, 260);
+}
+
+/** Один раз вручну: дописати в журнал «додалось / вийшло» по полях для листів, записаних до 04.12. */
+function backfillFlussi() {
+  var ss = SpreadsheetApp.openById(SHEET_ID), log = ss.getSheetByName(TAB_LOG);
+  ensureLogHead_(log);
+  var n = log.getLastRow(), t0 = Date.now(), done = 0, left = 0;
+  var ids = log.getRange(2, COL_ID, n - 1, 1).getValues();
+  var fl = log.getRange(2, COL_ID + 1, n - 1, 6).getValues();
+  for (var i = 0; i < ids.length; i++) {
+    if (!ids[i][0] || fl[i][0] !== '') continue;
+    if (Date.now() - t0 > 270000) { left++; continue; }
+    var m = GmailApp.getMessageById(ids[i][0]);
+    var s = m && parseReport(m.getSubject(), m.getPlainBody());
+    if (s) { fl[i] = flowCells_(s); done++; }
+  }
+  log.getRange(2, COL_ID + 1, n - 1, 6).setValues(fl);
+  writeDays_(ss, log);
+  console.log('backfillFlussi: done=' + done + ' left=' + left);
 }
 
 /** Run once by hand: trigger every 30 min. */
