@@ -27,7 +27,11 @@ var CLASSI = ['Consumer', 'Truck', 'Agri', 'Moto', 'Sacchetti', 'Camere', 'Calze
 var LOG_HEAD = ['Час LEA', 'Залишок разом', 'Polo 1 (6A)', 'Polo 2 (6B)', 'Polo 3 (6C)',
   'AP', 'TP', 'SD', 'Altro', 'Додалось за інтервал', 'Вийшло зі списку', 'Підтверджено (мінімум)',
   'Інтервал, хв', 'BGRE прогноз', 'BGRE P1', 'BGRE P2', 'BGRE P3', 'Бачив', 'id листа',
-  'P1 додалось', 'P1 вийшло', 'P2 додалось', 'P2 вийшло', 'P3 додалось', 'P3 вийшло'];
+  'P1 додалось', 'P1 вийшло', 'P2 додалось', 'P2 вийшло', 'P3 додалось', 'P3 вийшло', 'Типи: залишок / вийшло (JSON)'];
+var COL_TYPES = 26;
+var TAB_TYPES = 'Препарація по типах (дні)';
+// Типи роботи LEA (BILANCIO PER TIPO DI LAVORO). Назви — як у таблиці giro.
+var TYPE_ORDER = [['SD', 'Same Day (SD)'], ['MR', 'Milk Run (MR)'], ['TP', 'Transit Point (TP)'], ['AP', 'AP'], ['CD', 'CD'], ['Altro', 'Інше (Altro)']];
 var COL_SEEN = 18, COL_ID = 19; // фіксовані колонки «Бачив» і «id листа» у журналі (нові колонки — праворуч)
 
 // ------------------------------------------------------------------ parsing (pure)
@@ -46,7 +50,7 @@ function parseReport(subject, body) {
     uscito: find_(/Uscito dal residuo aperto: (-?[\d.]+) pz/, text),
     confermato: find_(/Completato confermato: (-?[\d.]+) pz/, text),
     intervallo: find_(/Intervallo reale: (\d+) min/, text),
-    polo: {}, flow: {}, tipo: {}, bgre: null, bgrePolo: {}, giri: {}, cutoffs: {}, transfers: []
+    polo: {}, flow: {}, tipo: {}, bil: {}, bgre: null, bgrePolo: {}, giri: {}, cutoffs: {}, transfers: []
   };
   POLI.forEach(function (p) {
     var v = find_(new RegExp('\\| ' + p + ' \\| [\\d.]+ pz \\| [+-][\\d.]+ pz \\| -?[\\d.]+ pz \\| ([\\d.]+) pz'), text);
@@ -57,6 +61,11 @@ function parseReport(subject, body) {
     if (f) s.flow[p] = { inizio: int_(f[1]), nuovo: int_(f[2]), ridotto: int_(f[3]), ora: int_(f[4]) };
   });
   var bil = /BILANCIO PER TIPO DI LAVORO(.*?)PRIORITA/.exec(text);
+  if (bil) {
+    // Усі рядки балансу: | Tipo | Inizio | Nuovo | Eseguito confermato | Uscito dal residuo | Ora |
+    var brx = /\| (\w+) \| ([\d.]+) pz \| [+-]?[\d.]+ pz \| ([\d.]+) pz \| -?([\d.]+) pz \| ([\d.]+) pz/g, b;
+    while ((b = brx.exec(bil[1])) !== null) s.bil[b[1]] = [int_(b[5]), int_(b[4]), int_(b[3])]; // ora, uscito, confermato
+  }
   if (bil) TIPI.forEach(function (t) {
     var v = find_(new RegExp('\\| ' + t + ' \\| [\\d.]+ pz \\| [+-][\\d.]+ pz \\| [\\d.]+ pz \\| -?[\\d.]+ pz \\| ([\\d.]+) pz'), bil[1]);
     if (v != null) s.tipo[t] = v;
@@ -118,6 +127,7 @@ function seenIds_(sh) {
 function flowCells_(s) {
   var out = [];
   POLI.forEach(function (p) { var f = s.flow[p]; out.push(f ? f.nuovo : '', f ? f.ridotto : ''); });
+  out.push(Object.keys(s.bil).length ? JSON.stringify(s.bil) : '');
   return out;
 }
 
@@ -173,7 +183,7 @@ function runPreparazione() {
       updateMaster_(ss, latest.s);
       writeNow_(ss, latest.s);
     }
-    if (added) writeDays_(ss, log);
+    if (added) { writeDays_(ss, log); writeTypes_(ss, log); }
     props.setProperty('lastMsgMs', String(maxMs));
     console.log('runPreparazione: messages=' + msgs.length + ' added=' + added);
   } finally {
@@ -367,22 +377,84 @@ function writeDays_(ss, log) {
   sh.setColumnWidth(1, 150); sh.setColumnWidth(4, 110); sh.setColumnWidth(W, 260);
 }
 
+/** «Препарація по типах (дні)»: по днях для кожного типу роботи — початок, додалось, вийшло зі списку, кінець. */
+function writeTypes_(ss, log) {
+  var n = log.getLastRow();
+  if (n < 2) return;
+  var vals = log.getRange(2, 1, n - 1, LOG_HEAD.length).getValues();
+  var tz = Session.getScriptTimeZone(), days = {};
+  vals.forEach(function (r) {
+    if (!(r[0] instanceof Date) || !r[COL_TYPES - 1]) return;
+    var b; try { b = JSON.parse(r[COL_TYPES - 1]); } catch (e) { return; }
+    var d = Utilities.formatDate(r[0], tz, 'yyyy-MM-dd');
+    (days[d] || (days[d] = [])).push({ t: r[0], b: b });
+  });
+  var WD = ['Нд', 'Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб'];
+  var head = ['День', 'День тижня', 'Звітів LEA', 'Перший – останній звіт'];
+  TYPE_ORDER.forEach(function (t) { head.push(t[1] + ': початок дня', t[1] + ': додалось', t[1] + ': вийшло зі списку', t[1] + ': кінець дня'); });
+  head.push('Примітка');
+  var W = head.length, rows = [], tot = {}, nd = 0;
+  Object.keys(days).sort().reverse().forEach(function (d) {
+    var rs = days[d].sort(function (a, b) { return a.t - b.t; }), first = rs[0], last = rs[rs.length - 1];
+    var row = [new Date(+d.slice(0, 4), +d.slice(5, 7) - 1, +d.slice(8, 10)), WD[first.t.getDay()], rs.length,
+      Utilities.formatDate(first.t, tz, 'HH:mm') + ' – ' + Utilities.formatDate(last.t, tz, 'HH:mm')];
+    TYPE_ORDER.forEach(function (tt) {
+      var k = tt[0], st = first.b[k] ? first.b[k][0] : 0, en = last.b[k] ? last.b[k][0] : 0, out = 0;
+      rs.slice(1).forEach(function (x) { out += x.b[k] ? x.b[k][1] : 0; });
+      var add = en - st + out; // LEA не дає «нове» по типах — рахуємо: кінець − початок + вийшло
+      row.push(st, add, out, en);
+      var T = tot[k] || (tot[k] = [0, 0]); T[0] += add; T[1] += out;
+    });
+    var neg = row.some(function (v, i) { return i > 4 && (i - 5) % 4 === 0 && v < 0; });
+    row.push(rs.length < 2 ? 'лише 1 звіт за день' : neg ? 'від’ємне «додалось»: пропущені звіти або giro змінило тип — цифри «додалось» неточні' : '');
+    rows.push(row); nd++;
+  });
+  var sum = ['Разом за всі дні', '', nd + ' дн.', ''];
+  TYPE_ORDER.forEach(function (tt) { var T = tot[tt[0]] || [0, 0]; sum.push('', T[0], T[1], ''); });
+  sum.push('сума по днях');
+  rows.unshift(sum);
+  var sh = tab_(ss, TAB_TYPES, null);
+  if (sh.getFilter()) sh.getFilter().remove();
+  sh.clear();
+  if (sh.getMaxColumns() < W) sh.insertColumnsAfter(sh.getMaxColumns(), W - sh.getMaxColumns());
+  sh.getRange(1, 1).setValue('Джерело — звіти монітора LEA, таблиця «BILANCIO PER TIPO DI LAVORO» (усі поли разом, штуки). ' +
+    'Початок / кінець дня = залишок відкритих надрукованих списків цього типу в першому / останньому звіті дня. ' +
+    'Вийшло зі списку = сума «Uscito dal residuo» за день (LEA не підтверджує, що все фізично приготовлено). ' +
+    'Додалось розраховано: кінець − початок + вийшло (LEA по типах «нове» не рахує). Тип giro — як у LEA (SD, MR, TP, AP, CD, Altro).')
+    .setWrap(true).setFontStyle('italic');
+  sh.getRange(1, 1, 1, W).merge();
+  sh.setRowHeight(1, 60);
+  sh.getRange(2, 1, 1, W).setValues([head]).setFontWeight('bold').setBackground('#0b4f4a').setFontColor('#ffffff').setWrap(true);
+  sh.setFrozenColumns(0); sh.setFrozenRows(2);
+  sh.getRange(3, 1, rows.length, W).setValues(rows);
+  sh.getRange(4, 1, rows.length - 1, 1).setNumberFormat('dd.MM.yyyy');
+  sh.getRange(3, 3, rows.length, W - 3).setHorizontalAlignment('right');
+  var hc = ['#1a56b0', '#b06f00', '#1e7a3c', '#7b3fb0', '#5f6368', '#5f6368'], bc = ['#e8f0fe', '#fef7e0', '#e6f4ea', '#f3e8fd', '#f1f3f4', '#f8f9fa'];
+  TYPE_ORDER.forEach(function (t, i) {
+    sh.getRange(2, 5 + 4 * i, 1, 4).setBackground(hc[i]);
+    sh.getRange(4, 5 + 4 * i, rows.length - 1, 4).setBackground(bc[i]);
+  });
+  sh.getRange(3, 1, 1, W).setFontWeight('bold').setBackground('#cfe3e1');
+  sh.setColumnWidth(1, 150); sh.setColumnWidth(4, 110); sh.setColumnWidth(W, 200);
+}
+
 /** Один раз вручну: дописати в журнал «додалось / вийшло» по полях для листів, записаних до 04.12. */
 function backfillFlussi() {
   var ss = SpreadsheetApp.openById(SHEET_ID), log = ss.getSheetByName(TAB_LOG);
   ensureLogHead_(log);
   var n = log.getLastRow(), t0 = Date.now(), done = 0, left = 0;
   var ids = log.getRange(2, COL_ID, n - 1, 1).getValues();
-  var fl = log.getRange(2, COL_ID + 1, n - 1, 6).getValues();
+  var fl = log.getRange(2, COL_ID + 1, n - 1, 7).getValues();
   for (var i = 0; i < ids.length; i++) {
-    if (!ids[i][0] || fl[i][0] !== '') continue;
+    if (!ids[i][0] || (fl[i][0] !== '' && fl[i][6] !== '')) continue;
     if (Date.now() - t0 > 270000) { left++; continue; }
     var m = GmailApp.getMessageById(ids[i][0]);
     var s = m && parseReport(m.getSubject(), m.getPlainBody());
     if (s) { fl[i] = flowCells_(s); done++; }
   }
-  log.getRange(2, COL_ID + 1, n - 1, 6).setValues(fl);
+  log.getRange(2, COL_ID + 1, n - 1, 7).setValues(fl);
   writeDays_(ss, log);
+  writeTypes_(ss, log);
   console.log('backfillFlussi: done=' + done + ' left=' + left);
 }
 
